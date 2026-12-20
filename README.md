@@ -25,25 +25,38 @@ npx web-ext run          # startet ein frisches Firefox-Profil mit dem Addon
 npx web-ext lint
 ```
 
-## Release (CI/CD)
+## CI/CD
 
-Firefox (Release) installiert nur signierte Addons. Mozilla signiert es „unlisted“, also ohne öffentliche Listung.
-Das erledigt GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+GitHub Actions ([`.github/workflows/`](.github/workflows/)):
 
-- **Jeder Push/PR:** Tests, `web-ext lint` (Warnungen = Fehler), unsigniertes ZIP als Build-Artefakt.
-- **Tag `v*`:** zusätzlich `web-ext sign --channel=unlisted` und ein GitHub-Release mit der signierten `.xpi`.
+- **Jeder Push/PR:** Tests, `web-ext lint` (Mozillas Addon-Prüfung inkl. unsicherer DOM-/`eval`-Muster, Warnungen = Fehler),
+  `npm audit` (ab „high“), **zizmor** (Sicherheits-Lint der Workflows), **CodeQL** (statische Analyse, auch wöchentlich),
+  unsigniertes ZIP als Build-Artefakt.
+- **Tag `v*`:** zusätzlich `web-ext sign --channel=unlisted` (Mozilla signiert, nicht öffentlich gelistet), Build-Provenance-Attestierung
+  und ein GitHub-Release mit `price-wishlist-<version>.xpi` und `updates.json`.
 
 Neue Version veröffentlichen:
 
 ```sh
-node scripts/release.mjs 0.3.0   # setzt die Version, testet, committet, taggt v0.3.0, pusht
+node scripts/release.mjs 0.4.0   # setzt die Version, testet, committet, taggt v0.4.0, pusht
 ```
 
-Danach die `.xpi` vom GitHub-Release herunterladen und in Firefox öffnen. Die Daten bleiben erhalten, weil die Addon-ID gleich bleibt.
-AMO nimmt jede Version nur einmal an, deshalb besteht das Skript auf einer höheren Versionsnummer.
+### Automatische Updates
 
-**Einmalig einrichten:** API-Schlüssel unter <https://addons.mozilla.org/developers/addon/api/key/> anlegen und als
-Repository-Secrets `AMO_JWT_ISSUER` (JWT-Aussteller) und `AMO_JWT_SECRET` (JWT-Geheimnis) hinterlegen.
+`manifest.json` → `update_url` zeigt auf `releases/latest/download/updates.json`. Firefox fragt das etwa einmal am Tag ab
+(sofort: about:addons → Zahnrad → „Nach Updates suchen“) und installiert neue Versionen selbst. Die Daten bleiben erhalten.
+Nur die erste Version mit `update_url` (0.3.0) muss einmal von Hand aus dem Release installiert werden.
+
+Herkunft einer `.xpi` prüfen: `gh attestation verify price-wishlist-0.3.0.xpi -R MichaelPaulus1/price-wishlist`
+
+### Abhängigkeiten
+
+Das Addon selbst hat keine Abhängigkeiten. Renovate ([`renovate.json`](renovate.json)) hält das Build-Werkzeug aktuell
+(web-ext, GitHub Actions per Commit-Hash gepinnt, zizmor). Minor/Patch werden nach grüner CI automatisch gemergt, weil ein Merge
+nichts veröffentlicht. Majors sind aus, Sicherheitsfixes kommen sofort mit Label `security`.
+
+**Einmalig eingerichtet:** Repository-Secrets `AMO_JWT_ISSUER` / `AMO_JWT_SECRET`
+(API-Schlüssel von <https://addons.mozilla.org/developers/addon/api/key/>).
 
 ## Grenzen
 

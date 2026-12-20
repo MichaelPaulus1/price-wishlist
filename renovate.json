@@ -1,0 +1,44 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "rebaseWhen": "behind-base-branch",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "Security fixes (incl. transitive ones in package-lock.json) get a PR right away, outside any schedule",
+    "labels": ["security"],
+    "minimumReleaseAge": null
+  },
+  "lockFileMaintenance": {
+    "description": "Refresh package-lock.json weekly so transitive packages of web-ext do not go stale",
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "platformAutomerge": false,
+  "packageRules": [
+    {
+      "description": "No surprise majors, like homelab, homelab-hub and travel-planner",
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Only build tooling is tracked (web-ext, GitHub Actions, zizmor); none of it ships inside the add-on, and a merge to main releases nothing. So Renovate merges these itself once CI is green.",
+      "matchUpdateTypes": ["minor", "patch", "lockFileMaintenance"],
+      "automerge": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Tools run via pipx in workflows: `# renovate: datasource=pypi depName=<name>` above a `<NAME>_VERSION: x.y.z` line",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+_VERSION: \"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    }
+  ]
+}

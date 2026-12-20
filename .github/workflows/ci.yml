@@ -1,6 +1,10 @@
-# Every push/PR: unit tests, web-ext lint, unsigned build (artifact).
+# Every push/PR: unit tests, web-ext lint, npm audit, workflow security lint
+# (zizmor), unsigned build (artifact). CodeQL runs in codeql.yml.
 # Tag v*: additionally sign "unlisted" on addons.mozilla.org and publish the
-# signed .xpi as a GitHub release. Create tags with `node scripts/release.mjs <version>`.
+# signed .xpi plus updates.json (with build provenance attestation) as a GitHub
+# release. Firefox reads updates.json via the manifest's update_url
+# (releases/latest/download/updates.json) and updates itself.
+# Create tags with `node scripts/release.mjs <version>`.
 name: CI
 
 on:
@@ -14,41 +18,64 @@ permissions:
 
 jobs:
   check:
+    name: Test, lint, audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          package-manager-cache: false # no caches in a workflow that publishes releases (cache poisoning)
+      # --ignore-scripts: no install hooks from third-party packages run in CI
+      - run: npm ci --no-audit --no-fund --ignore-scripts
       - run: npm test
-      - name: web-ext lint
-        run: npx web-ext lint --warnings-as-errors
+      - name: web-ext lint (Mozilla's add-on validator, incl. unsafe DOM/eval checks)
+        run: npx web-ext lint --self-hosted --warnings-as-errors
+      - name: Dependency audit (build tooling; the add-on itself has no dependencies)
+        run: npm audit --audit-level=high
       - name: Build unsigned package
         run: npx web-ext build --overwrite-dest
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-zip
           path: web-ext-artifacts/*.zip
           retention-days: 14
 
+  workflows:
+    name: Workflow security (zizmor)
+    runs-on: ubuntu-latest
+    env:
+      # renovate: datasource=pypi depName=zizmor
+      ZIZMOR_VERSION: 1.33.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx run "zizmor==${ZIZMOR_VERSION}" --format=github --offline .github/workflows
+
   sign-and-release:
-    needs: check
+    name: Sign and release
+    needs: [check, workflows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release
+      id-token: write # build provenance attestation
+      attestations: write
     concurrency:
       group: sign
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Tag must match manifest version
         run: |
@@ -70,10 +97,22 @@ jobs:
           npx web-ext sign --channel=unlisted --approval-timeout=1800000
           ls -l web-ext-artifacts/
 
+      - name: Prepare release files (stable .xpi name + updates.json)
+        run: |
+          mkdir dist
+          mv web-ext-artifacts/*.xpi "dist/price-wishlist-${GITHUB_REF_NAME#v}.xpi"
+          node scripts/updates-json.mjs "dist/price-wishlist-${GITHUB_REF_NAME#v}.xpi" > dist/updates.json
+          cat dist/updates.json
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" web-ext-artifacts/*.xpi \
+          gh release create "$GITHUB_REF_NAME" dist/*.xpi dist/updates.json \
             --title "Preis-Wishlist $GITHUB_REF_NAME" \
-            --generate-notes
+            --generate-notes --latest
