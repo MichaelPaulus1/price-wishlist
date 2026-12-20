@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { parsePrice, detectCurrency, _internal } = require("../src/extract.js");
 const { normalizeUrl, pctChange, isReduced } = require("../src/shared.js");
 
-const { findProducts, chooseProduct, priceFromProduct } = _internal;
+const { findProducts, chooseProduct, priceFromProduct, decodeEntities, stripCommentMarkers } = _internal;
 
 test("parsePrice: German and English formats", () => {
   const cases = {
@@ -105,4 +105,15 @@ test("pctChange / isReduced", () => {
   assert.equal(Math.round(pctChange(100, 80)), -20);
   assert.equal(isReduced({ addedPrice: 100, currentPrice: 99.99 }), true);
   assert.equal(isReduced({ addedPrice: 100, currentPrice: 100 }), false);
+});
+
+test("decodeEntities decodes in one pass", () => {
+  assert.equal(decodeEntities("Tom &amp; Jerry &quot;XL&quot; &#39;23"), 'Tom & Jerry "XL" \'23');
+  assert.equal(decodeEntities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+  assert.equal(decodeEntities(null), null);
+});
+
+test("stripCommentMarkers", () => {
+  assert.equal(stripCommentMarkers('  <!-- {"a":1} -->  '), '{"a":1}');
+  assert.equal(stripCommentMarkers('{"a":"x-->y"}'), '{"a":"x-->y"}');
 });

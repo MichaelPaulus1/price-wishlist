@@ -60,10 +60,18 @@
   const SKIP_KEYS = new Set(["offers", "hasVariant", "isRelatedTo", "isSimilarTo", "isAccessoryOrSparePartFor",
     "isConsumableFor", "itemListElement", "review", "isVariantOf"]);
 
+  /** Some shops wrap JSON-LD in "<!-- ... -->"; this only prepares text for JSON.parse, it is no HTML filter. */
+  function stripCommentMarkers(raw) {
+    let text = raw.trim();
+    if (text.startsWith("<!--")) text = text.slice(4);
+    if (text.endsWith("-->")) text = text.slice(0, -3);
+    return text.trim();
+  }
+
   function readJsonLd(doc) {
     const out = [];
     for (const el of doc.querySelectorAll('script[type="application/ld+json"]')) {
-      const text = (el.textContent || "").replace(/^\s*<!--|-->\s*$/g, "").trim();
+      const text = stripCommentMarkers(el.textContent || "");
       if (!text) continue;
       try {
         out.push(JSON.parse(text));
@@ -181,8 +189,9 @@
 
   // ---------- main ----------
 
-  const decodeEntities = (s) =>
-    s && s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  // One pass, so "&amp;lt;" stays "&lt;". The result is only ever used as plain text.
+  const ENTITIES = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", "#39": "'", "#039": "'" };
+  const decodeEntities = (s) => s && s.replace(/&(amp|quot|apos|lt|gt|#0?39);/g, (_, name) => ENTITIES[name]);
 
   function absolute(u, base) {
     if (!u) return null;
@@ -302,7 +311,7 @@
     );
   }
 
-  const api = { extract, parsePrice, detectCurrency, _internal: { findProducts, chooseProduct, priceFromProduct, availabilityOf } };
+  const api = { extract, parsePrice, detectCurrency, _internal: { findProducts, chooseProduct, priceFromProduct, availabilityOf, decodeEntities, stripCommentMarkers } };
   root.PW_extract = extract;
   root.PW_parsePrice = parsePrice;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
