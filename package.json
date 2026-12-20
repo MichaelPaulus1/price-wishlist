@@ -8,9 +8,13 @@
     "start": "web-ext run",
     "lint": "web-ext lint",
     "build": "web-ext build --overwrite-dest",
-    "sign": "web-ext sign --channel=unlisted"
+    "sign": "web-ext sign --channel=unlisted",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
-    "web-ext": "^8.0.0"
+    "web-ext": "10.10.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

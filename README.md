@@ -20,21 +20,30 @@ Reines JavaScript, kein Build-Schritt.
 node --test tests/
 
 # Addon temporär laden: about:debugging → „Dieser Firefox“ → „Temporäres Add-on laden“ → manifest.json
-# oder mit web-ext (npm nötig: pacman -S npm):
+# oder mit web-ext (npm nötig, dann einmal: npm ci):
 npx web-ext run          # startet ein frisches Firefox-Profil mit dem Addon
 npx web-ext lint
 ```
 
-## Dauerhaft installieren
+## Release (CI/CD)
 
-Firefox (Release) installiert nur signierte Addons. Für den Eigengebrauch signiert man es „unlisted“ über AMO.
-Es wird dabei nicht öffentlich gelistet:
+Firefox (Release) installiert nur signierte Addons. Mozilla signiert es „unlisted“, also ohne öffentliche Listung.
+Das erledigt GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
-1. API-Schlüssel anlegen: <https://addons.mozilla.org/developers/addon/api/key/>
-2. `npx web-ext sign --channel=unlisted --api-key=… --api-secret=…`
-3. Die erzeugte `.xpi` aus `web-ext-artifacts/` in Firefox öffnen.
+- **Jeder Push/PR:** Tests, `web-ext lint` (Warnungen = Fehler), unsigniertes ZIP als Build-Artefakt.
+- **Tag `v*`:** zusätzlich `web-ext sign --channel=unlisted` und ein GitHub-Release mit der signierten `.xpi`.
 
-Für ein Update die Version in `manifest.json` erhöhen und neu signieren.
+Neue Version veröffentlichen:
+
+```sh
+node scripts/release.mjs 0.3.0   # setzt die Version, testet, committet, taggt v0.3.0, pusht
+```
+
+Danach die `.xpi` vom GitHub-Release herunterladen und in Firefox öffnen. Die Daten bleiben erhalten, weil die Addon-ID gleich bleibt.
+AMO nimmt jede Version nur einmal an, deshalb besteht das Skript auf einer höheren Versionsnummer.
+
+**Einmalig einrichten:** API-Schlüssel unter <https://addons.mozilla.org/developers/addon/api/key/> anlegen und als
+Repository-Secrets `AMO_JWT_ISSUER` (JWT-Aussteller) und `AMO_JWT_SECRET` (JWT-Geheimnis) hinterlegen.
 
 ## Grenzen
 

@@ -1,0 +1,79 @@
+# Every push/PR: unit tests, web-ext lint, unsigned build (artifact).
+# Tag v*: additionally sign "unlisted" on addons.mozilla.org and publish the
+# signed .xpi as a GitHub release. Create tags with `node scripts/release.mjs <version>`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: web-ext lint
+        run: npx web-ext lint --warnings-as-errors
+      - name: Build unsigned package
+        run: npx web-ext build --overwrite-dest
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: unsigned-zip
+          path: web-ext-artifacts/*.zip
+          retention-days: 14
+
+  sign-and-release:
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    concurrency:
+      group: sign
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+
+      - name: Tag must match manifest version
+        run: |
+          manifest=$(node -p 'require("./manifest.json").version')
+          if [ "v$manifest" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version $manifest"
+            exit 1
+          fi
+
+      - name: Sign on addons.mozilla.org (unlisted)
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "::error::Repository secrets AMO_JWT_ISSUER / AMO_JWT_SECRET are not set"
+            exit 1
+          fi
+          npx web-ext sign --channel=unlisted --approval-timeout=1800000
+          ls -l web-ext-artifacts/
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" web-ext-artifacts/*.xpi \
+            --title "Preis-Wishlist $GITHUB_REF_NAME" \
+            --generate-notes
