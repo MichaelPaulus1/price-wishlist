@@ -1,0 +1,394 @@
+/*
+ * Background event page: owns all writes to the wishlist, runs the periodic
+ * price check, shows notifications and the badge (number of reduced items).
+ */
+/* global PW_extract, PWShared */
+"use strict";
+
+const ALARM = "price-check";
+const HISTORY_CAP = 200;
+const DEFAULT_SETTINGS = { intervalHours: 6, notify: true, tabFallback: "manual" }; // tabFallback: never | manual | always
+const FETCH_TIMEOUT_MS = 20000;
+const TAB_TIMEOUT_MS = 30000;
+const TAB_SETTLE_MS = 2500;
+const SAME_HOST_GAP_MS = 2000;
+const ICON = browser.runtime.getURL("icons/icon.svg");
+
+const { normalizeUrl, hostOf, formatPrice, isReduced, EPS } = PWShared;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- storage ----------
+
+// All item writes go through one queue, so a running check and a popup action
+// never overwrite each other.
+let queue = Promise.resolve();
+function serialized(fn) {
+  const run = queue.then(fn);
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function loadItems() {
+  const { items } = await browser.storage.local.get({ items: [] });
+  return items;
+}
+
+function mutateItems(fn) {
+  return serialized(async () => {
+    const items = await loadItems();
+    const result = await fn(items);
+    await browser.storage.local.set({ items });
+    updateBadge(items);
+    return result;
+  });
+}
+
+async function getSettings() {
+  const { settings } = await browser.storage.local.get({ settings: {} });
+  return { ...DEFAULT_SETTINGS, ...settings };
+}
+
+async function getSelectors() {
+  const { selectors } = await browser.storage.local.get({ selectors: {} });
+  return selectors;
+}
+
+function updateBadge(items) {
+  const n = items.filter(isReduced).length;
+  browser.action.setBadgeText({ text: n ? String(n) : "" });
+  browser.action.setBadgeBackgroundColor({ color: "#1a7f37" });
+  browser.action.setBadgeTextColor?.({ color: "#ffffff" });
+}
+
+function setProgress(check) {
+  return browser.storage.session.set({ check });
+}
+
+// ---------- scheduling ----------
+
+async function ensureAlarm(reset = false) {
+  const { intervalHours } = await getSettings();
+  const period = Math.max(1, Number(intervalHours) || DEFAULT_SETTINGS.intervalHours) * 60;
+  const existing = await browser.alarms.get(ALARM);
+  if (!reset && existing && existing.periodInMinutes === period) return;
+  // First run shortly after start; checkAll skips items that were checked recently.
+  await browser.alarms.create(ALARM, { delayInMinutes: reset ? period : 2, periodInMinutes: period });
+}
+
+browser.runtime.onInstalled.addListener(async ({ reason }) => {
+  await ensureAlarm();
+  updateBadge(await loadItems());
+  if (reason === "install") browser.runtime.openOptionsPage();
+});
+
+browser.runtime.onStartup.addListener(async () => {
+  await ensureAlarm();
+  updateBadge(await loadItems());
+});
+
+browser.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM) checkAll({ manual: false });
+});
+
+browser.notifications.onClicked.addListener(async (id) => {
+  browser.notifications.clear(id);
+  if (id.startsWith("item:")) {
+    const item = (await loadItems()).find((it) => it.id === id.slice(5));
+    if (item) browser.tabs.create({ url: item.url });
+  } else {
+    browser.action.openPopup?.().catch(() => {});
+  }
+});
+
+// ---------- extraction ----------
+
+async function extractInTab(tabId, selector) {
+  await browser.scripting.executeScript({ target: { tabId }, files: ["src/extract.js"] });
+  const [res] = await browser.scripting.executeScript({
+    target: { tabId },
+    func: (sel) => PW_extract(document, location.href, sel),
+    args: [selector || null],
+  });
+  if (res?.error) throw new Error(String(res.error.message || res.error));
+  return res?.result ?? null;
+}
+
+async function extractViaFetch(url, selector) {
+  let res;
+  try {
+    res = await fetch(url, {
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "text/html,application/xhtml+xml" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new Error(e.name === "TimeoutError" ? "Zeitüberschreitung" : `Abruf fehlgeschlagen (${e.message})`);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  return PW_extract(doc, res.url || url, selector);
+}
+
+function waitForTabComplete(tabId, timeout) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Tab lädt nicht (Zeitüberschreitung)"));
+    }, timeout);
+    const listener = (id, info, tab) => {
+      if (id === tabId && info.status === "complete" && /^https?:/.test(tab.url || "")) {
+        cleanup();
+        resolve();
+      }
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      browser.tabs.onUpdated.removeListener(listener);
+    }
+    browser.tabs.onUpdated.addListener(listener, { tabId, properties: ["status"] });
+  });
+}
+
+/** For shops that render the price with JavaScript: load the page in a background tab. */
+async function extractViaTab(url, selector) {
+  const tab = await browser.tabs.create({ url, active: false });
+  try {
+    await waitForTabComplete(tab.id, TAB_TIMEOUT_MS);
+    await sleep(TAB_SETTLE_MS);
+    return await extractInTab(tab.id, selector);
+  } finally {
+    browser.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+async function fetchPrice(url, selector, allowTab) {
+  let error;
+  try {
+    const data = await extractViaFetch(url, selector);
+    if (data?.price != null) return { data };
+    error = "Preis nicht im HTML gefunden";
+  } catch (e) {
+    error = e.message;
+  }
+  if (allowTab) {
+    try {
+      const data = await extractViaTab(url, selector);
+      if (data?.price != null) return { data };
+      error = "Preis auch im Tab nicht gefunden";
+    } catch (e) {
+      error = e.message;
+    }
+  }
+  return { data: null, error };
+}
+
+/** Write a freshly read price into an item; returns the previous price. */
+function applyPrice(it, data, now) {
+  const prev = it.currentPrice;
+  it.currentPrice = data.price;
+  it.lastChecked = now;
+  it.lastError = null;
+  if (data.availability) it.availability = data.availability;
+  if (!it.currency && data.currency) it.currency = data.currency;
+  if (!it.image && data.image) it.image = data.image;
+  if (prev == null || Math.abs(prev - data.price) > EPS) {
+    it.history.push({ t: now, p: data.price });
+    if (it.history.length > HISTORY_CAP) it.history.splice(0, it.history.length - HISTORY_CAP);
+  }
+  it.lowestPrice = Math.min(it.lowestPrice ?? data.price, data.price);
+  return prev;
+}
+
+// ---------- adding ----------
+
+async function addTab(tab, { fromPicker = false } = {}) {
+  if (!/^https?:/.test(tab.url || "")) return { ok: false, reason: "error", message: "Diese Seite kann nicht gemerkt werden." };
+  const url = normalizeUrl(tab.url);
+  const selectors = await getSelectors();
+  const data = await extractInTab(tab.id, selectors[hostOf(tab.url)]);
+  if (!data || data.price == null) return { ok: false, reason: "no-price" };
+  const now = Date.now();
+
+  return mutateItems((items) => {
+    const existing = items.find((it) => it.url === url);
+    if (existing) {
+      if (!fromPicker) return { ok: false, reason: "duplicate", item: existing };
+      // The user picked the correct price element for an item we already track.
+      if (existing.history.length <= 1) {
+        existing.addedPrice = data.price;
+        existing.history = [];
+        existing.lowestPrice = null;
+      }
+      applyPrice(existing, data, now);
+      return { ok: true, updated: true, item: existing };
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      url,
+      title: data.title || tab.title || url,
+      image: data.image || null,
+      currency: data.currency || null,
+      addedPrice: data.price,
+      addedAt: now,
+      currentPrice: null,
+      lowestPrice: null,
+      availability: null,
+      lastChecked: null,
+      lastError: null,
+      source: data.source,
+      history: [],
+    };
+    applyPrice(item, data, now);
+    items.unshift(item);
+    return { ok: true, item };
+  });
+}
+
+// ---------- checking ----------
+
+let running = null;
+function checkAll(opts) {
+  if (!running) running = runCheck(opts).finally(() => (running = null));
+  return running;
+}
+
+async function runCheck({ manual, ids }) {
+  const settings = await getSettings();
+  const periodMs = settings.intervalHours * 3600e3;
+  let todo = await loadItems();
+  if (ids) todo = todo.filter((it) => ids.includes(it.id));
+  else if (!manual) todo = todo.filter((it) => !it.lastChecked || Date.now() - it.lastChecked > periodMs * 0.8);
+  // Oldest first, so an interrupted run continues where it stopped next time.
+  todo.sort((a, b) => (a.lastChecked || 0) - (b.lastChecked || 0));
+
+  const allowTab = settings.tabFallback === "always" || (manual && settings.tabFallback === "manual");
+  const selectors = await getSelectors();
+  const lastHit = new Map();
+  const drops = [];
+  const total = todo.length;
+  await setProgress({ running: true, done: 0, total });
+
+  try {
+    for (let i = 0; i < total; i++) {
+      const { id, url } = todo[i];
+      const host = hostOf(url);
+      const wait = (lastHit.get(host) || 0) + SAME_HOST_GAP_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      const { data, error } = await fetchPrice(url, selectors[host], allowTab);
+      lastHit.set(host, Date.now());
+      const now = Date.now();
+      await mutateItems((items) => {
+        const it = items.find((x) => x.id === id);
+        if (!it) return; // removed meanwhile
+        if (data) {
+          const prev = applyPrice(it, data, now);
+          if (prev != null && data.price < prev - EPS) drops.push({ item: { ...it }, prev });
+        } else {
+          it.lastChecked = now;
+          it.lastError = error || "Preis nicht gefunden";
+        }
+      });
+      await setProgress({ running: true, done: i + 1, total });
+    }
+  } finally {
+    await setProgress({ running: false, done: total, total, finishedAt: Date.now() });
+  }
+  if (settings.notify) notifyDrops(drops);
+  return { ok: true, checked: total, drops: drops.length };
+}
+
+function notifyDrops(drops) {
+  if (!drops.length) return;
+  const line = ({ item, prev }) =>
+    `${item.title.slice(0, 60)}: ${formatPrice(prev, item.currency)} → ${formatPrice(item.currentPrice, item.currency)}`;
+  if (drops.length === 1) {
+    browser.notifications.create(`item:${drops[0].item.id}`, {
+      type: "basic", iconUrl: ICON, title: "Preis gesunken", message: line(drops[0]),
+    });
+  } else {
+    browser.notifications.create("drops", {
+      type: "basic", iconUrl: ICON, title: `${drops.length} Preise gesunken`,
+      message: drops.slice(0, 4).map(line).join("\n") + (drops.length > 4 ? "\n…" : ""),
+    });
+  }
+}
+
+// ---------- messages from popup / options / picker ----------
+
+const handlers = {
+  async "add-current"({ tabId }) {
+    return addTab(await browser.tabs.get(tabId));
+  },
+
+  async "start-picker"({ tabId }) {
+    await browser.scripting.executeScript({ target: { tabId }, files: ["src/extract.js", "src/picker.js"] });
+    return { ok: true };
+  },
+
+  async picked({ selector }, sender) {
+    const tab = sender.tab;
+    const selectors = await getSelectors();
+    selectors[hostOf(tab.url)] = selector;
+    await browser.storage.local.set({ selectors });
+    const r = await addTab(tab, { fromPicker: true });
+    browser.notifications.create({
+      type: "basic", iconUrl: ICON,
+      title: r.ok ? (r.updated ? "Preis korrigiert" : "Zur Wishlist hinzugefügt") : "Konnte nicht hinzufügen",
+      message: r.ok ? `${r.item.title.slice(0, 80)}: ${formatPrice(r.item.currentPrice, r.item.currency)}` : "Der markierte Preis war nicht lesbar.",
+    });
+    return r;
+  },
+
+  remove({ id }) {
+    return mutateItems((items) => {
+      const i = items.findIndex((it) => it.id === id);
+      if (i >= 0) items.splice(i, 1);
+      return { ok: true };
+    });
+  },
+
+  async "check-all"() {
+    checkAll({ manual: true }); // runs on; the popup follows progress via storage.session
+    return { ok: true };
+  },
+
+  "check-one"({ id }) {
+    return checkAll({ manual: true, ids: [id] });
+  },
+
+  async "settings-changed"() {
+    await ensureAlarm(true);
+    return { ok: true };
+  },
+
+  import({ items: incoming }) {
+    if (!Array.isArray(incoming)) return { ok: false, message: "Keine Artikelliste in der Datei." };
+    return mutateItems((items) => {
+      const known = new Set(items.map((it) => it.url));
+      let added = 0;
+      for (const x of incoming) {
+        if (!x || typeof x.url !== "string" || typeof x.addedPrice !== "number") continue;
+        const url = normalizeUrl(x.url);
+        if (known.has(url)) continue;
+        known.add(url);
+        items.push({
+          title: url, image: null, currency: null, addedAt: Date.now(),
+          currentPrice: x.addedPrice, lowestPrice: x.addedPrice, availability: null,
+          lastChecked: null, lastError: null, source: null, ...x,
+          url, id: crypto.randomUUID(), history: Array.isArray(x.history) ? x.history : [],
+        });
+        added++;
+      }
+      return { ok: true, added };
+    });
+  },
+};
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  const handler = msg && handlers[msg.type];
+  if (!handler) return undefined;
+  return Promise.resolve()
+    .then(() => handler(msg, sender))
+    .catch((e) => ({ ok: false, reason: "error", message: e.message }));
+});

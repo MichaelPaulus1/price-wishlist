@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../src/ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>Wishlist</h1>
+    <span id="summary" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="check" title="Alle Preise jetzt prüfen">↻ Prüfen</button>
+    <button id="settings" title="Einstellungen">⚙</button>
+  </header>
+
+  <div id="perm-banner" class="banner" hidden>
+    Das Addon darf Shop-Seiten nicht abrufen, daher keine Preisprüfung.
+    <button id="perm-fix" class="link">Zugriff erlauben</button>
+  </div>
+
+  <section id="current">
+    <button id="add" class="primary">Diese Seite merken</button>
+    <div id="status"></div>
+  </section>
+
+  <div id="progress" hidden><div id="progress-bar"></div></div>
+
+  <div id="toolbar" hidden>
+    <select id="sort">
+      <option value="new">Neueste zuerst</option>
+      <option value="saving">Größte Ersparnis</option>
+      <option value="name">Name</option>
+    </select>
+    <label><input type="checkbox" id="only-reduced"> nur reduzierte</label>
+  </div>
+
+  <ul id="list"></ul>
+  <p id="empty" class="muted" hidden>Noch nichts gemerkt. Öffne eine Produktseite und klicke „Diese Seite merken“.</p>
+
+  <script src="../src/shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Preis-Wishlist – Einstellungen</title>
+  <link rel="stylesheet" href="../src/ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>Preis-Wishlist</h1>
+    <p class="muted">Merke dir Artikel aus Online-Shops mit ihrem Preis. Das Addon prüft regelmäßig, ob sie günstiger geworden sind.
+      Alles bleibt lokal in diesem Firefox. Es gibt keinen Server und kein Konto.</p>
+
+    <section>
+      <h2>Zugriff auf Shop-Seiten</h2>
+      <p>Für die Preisprüfung im Hintergrund muss das Addon die Produktseiten abrufen dürfen.
+        Abgerufen werden nur die Seiten auf deiner Wishlist.</p>
+      <p id="perm-ok" class="down" hidden>✓ Zugriff erlaubt</p>
+      <p id="perm-missing" hidden>
+        <span class="warn">Zugriff fehlt, daher keine automatische Preisprüfung.</span>
+        <button id="perm-request" class="primary">Zugriff erlauben</button>
+      </p>
+    </section>
+
+    <section>
+      <h2>Preisprüfung</h2>
+      <label class="row">Prüfen alle
+        <select id="interval">
+          <option value="1">1 Stunde</option>
+          <option value="3">3 Stunden</option>
+          <option value="6">6 Stunden</option>
+          <option value="12">12 Stunden</option>
+          <option value="24">24 Stunden</option>
+        </select>
+      </label>
+      <label class="row">Hintergrund-Tab für Shops, die den Preis per JavaScript laden
+        <select id="tabFallback">
+          <option value="never">nie</option>
+          <option value="manual">nur bei „Prüfen“ von Hand</option>
+          <option value="always">immer (auch automatisch)</option>
+        </select>
+      </label>
+      <p class="hint muted">Steht der Preis nicht im HTML, öffnet das Addon die Seite kurz in einem inaktiven Tab und schließt ihn danach wieder.</p>
+      <label class="row"><input type="checkbox" id="notify"> Benachrichtigen, wenn ein Preis sinkt</label>
+    </section>
+
+    <section>
+      <h2>Selbst markierte Preis-Elemente</h2>
+      <p class="muted">Für diese Shops liest das Addon den Preis aus dem Element, das du markiert hast.</p>
+      <table id="selectors"></table>
+      <p id="no-selectors" class="muted" hidden>Keine.</p>
+    </section>
+
+    <section>
+      <h2>Daten</h2>
+      <p><span id="count"></span></p>
+      <button id="export">Exportieren (JSON)</button>
+      <button id="import">Importieren …</button>
+      <input type="file" id="import-file" accept="application/json,.json" hidden>
+      <span id="data-status"></span>
+    </section>
+  </main>
+  <script src="../src/shared.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

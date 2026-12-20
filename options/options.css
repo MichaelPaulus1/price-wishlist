@@ -1,0 +1,12 @@
+body { font-size: 14px; }
+main { max-width: 720px; margin: 0 auto; padding: 24px; }
+h1 { margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+section { border-top: 1px solid var(--line); padding: 16px 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
+.row:has(input[type="checkbox"]) { justify-content: flex-start; }
+.hint { font-size: 12.5px; margin: 0 0 8px; }
+table { border-collapse: collapse; width: 100%; }
+td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+td code { font-size: 12px; word-break: break-all; }
+#data-status { margin-left: 8px; }
