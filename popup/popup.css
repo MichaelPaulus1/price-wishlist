@@ -3,6 +3,16 @@ header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; borde
 h1 { font-size: 15px; margin: 0; }
 .spacer { flex: 1; }
 .banner { margin: 8px 12px 0; padding: 8px 10px; border-radius: 6px; background: var(--bg-soft); color: var(--warn); }
+#folders { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
+.chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 3px 10px; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.chip .count { font-size: 11px; opacity: 0.75; }
+.chip.active .count { color: inherit; opacity: 0.9; }
+.chip.add { border-style: dashed; background: none; color: var(--muted); }
+.folder-input { border-radius: 999px; padding: 3px 10px; width: 140px; border-color: var(--accent); }
+#folder-tools { display: flex; gap: 12px; padding: 6px 14px 0; font-size: 12px; }
+.link.danger { color: var(--up); }
+.link.confirm { font-weight: 600; }
 #current { padding: 10px 12px; border-bottom: 1px solid var(--line); }
 #add { width: 100%; padding: 8px; }
 #status:not(:empty) { margin-top: 8px; }
@@ -17,6 +27,8 @@ h1 { font-size: 15px; margin: 0; }
 .item + .item { border-top: 1px solid var(--line); }
 .item.current { background: var(--bg-soft); }
 .thumb { width: 48px; height: 48px; object-fit: contain; border-radius: 6px; background: #fff; border: 1px solid var(--line); }
+.thumb.empty { background: var(--bg-soft); }
+.move { font-size: 11.5px; padding: 1px 2px; max-width: 110px; }
 .info { min-width: 0; }
 .title {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

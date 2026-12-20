@@ -273,8 +273,33 @@
       (doc.title || "").trim() ||
       null,
     );
-    r.image = absolute(meta('meta[property="og:image"]') || (product && imageOf(product.image)), pageUrl);
+    r.image = absolute(findImage(doc, host, product), pageUrl);
     return r;
+  }
+
+  function findImage(doc, host, product) {
+    const attr = (sel, ...names) => {
+      const el = doc.querySelector(sel);
+      if (!el) return null;
+      for (const n of names) {
+        const v = el.getAttribute(n);
+        if (v && v.trim() && !v.startsWith("data:")) return v.trim();
+      }
+      return null;
+    };
+    const amazon = /(^|\.)amazon\.[a-z.]+$/.test(host)
+      ? attr("#landingImage", "data-old-hires", "src") || attr("#imgTagWrapperId img", "data-old-hires", "src") ||
+        attr("#imgBlkFront", "src")
+      : null;
+    return (
+      amazon ||
+      attr('meta[property="og:image:secure_url"], meta[property="og:image"], meta[name="og:image"]', "content") ||
+      attr('meta[name="twitter:image"], meta[property="twitter:image"], meta[name="twitter:image:src"]', "content") ||
+      (product && imageOf(product.image)) ||
+      attr('link[rel="image_src"]', "href") ||
+      attr('[itemprop="image"]', "content", "src", "href", "data-src") ||
+      null
+    );
   }
 
   const api = { extract, parsePrice, detectCurrency, _internal: { findProducts, chooseProduct, priceFromProduct, availabilityOf } };

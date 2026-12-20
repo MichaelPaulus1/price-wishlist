@@ -19,6 +19,9 @@
     <button id="perm-fix" class="link">Zugriff erlauben</button>
   </div>
 
+  <nav id="folders"></nav>
+  <div id="folder-tools" hidden></div>
+
   <section id="current">
     <button id="add" class="primary">Diese Seite merken</button>
     <div id="status"></div>
@@ -29,6 +32,7 @@
   <div id="toolbar" hidden>
     <select id="sort">
       <option value="new">Neueste zuerst</option>
+      <option value="price">Preis aufsteigend</option>
       <option value="saving">Größte Ersparnis</option>
       <option value="name">Name</option>
     </select>
@@ -36,7 +40,7 @@
   </div>
 
   <ul id="list"></ul>
-  <p id="empty" class="muted" hidden>Noch nichts gemerkt. Öffne eine Produktseite und klicke „Diese Seite merken“.</p>
+  <p id="empty" class="muted" hidden></p>
 
   <script src="../src/shared.js"></script>
   <script src="popup.js"></script>

@@ -33,14 +33,52 @@ async function loadItems() {
   return items;
 }
 
-function mutateItems(fn) {
+/** Serialized read-modify-write of items and folders. */
+function mutate(fn) {
   return serialized(async () => {
-    const items = await loadItems();
-    const result = await fn(items);
-    await browser.storage.local.set({ items });
-    updateBadge(items);
+    const state = await browser.storage.local.get({ items: [], folders: [] });
+    const result = await fn(state);
+    await browser.storage.local.set({ items: state.items, folders: state.folders });
+    updateBadge(state.items);
     return result;
   });
+}
+
+const mutateItems = (fn) => mutate((state) => fn(state.items));
+
+// ---------- thumbnails ----------
+// Shop CDNs often refuse hotlinked images, so we download each image once and
+// keep a small local copy under its own key ("thumb:<id>") to keep `items` small.
+
+const THUMB_PX = 96;
+
+async function makeThumb(imageUrl) {
+  const res = await fetch(imageUrl, { credentials: "omit", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const bitmap = await createImageBitmap(await res.blob());
+  const scale = Math.min(1, THUMB_PX / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff"; // transparent PNGs look odd on dark backgrounds otherwise
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/webp", 0.85);
+}
+
+/** Download and store the thumbnail for an item; failures are silent (popup falls back to the URL). */
+async function ensureThumb(item) {
+  if (!item.image) return;
+  const key = `thumb:${item.id}`;
+  const stored = await browser.storage.local.get(key);
+  if (stored[key]?.src === item.image) return;
+  try {
+    await browser.storage.local.set({ [key]: { src: item.image, data: await makeThumb(item.image) } });
+  } catch (e) {
+    console.warn("thumbnail failed", item.image, e);
+  }
 }
 
 async function getSettings() {
@@ -202,7 +240,13 @@ function applyPrice(it, data, now) {
 
 // ---------- adding ----------
 
-async function addTab(tab, { fromPicker = false } = {}) {
+async function addTab(tab, opts = {}) {
+  const r = await addTabInner(tab, opts);
+  if (r.ok) ensureThumb(r.item); // in the background; the popup updates when it lands
+  return r;
+}
+
+async function addTabInner(tab, { fromPicker = false, folderId = null } = {}) {
   if (!/^https?:/.test(tab.url || "")) return { ok: false, reason: "error", message: "Diese Seite kann nicht gemerkt werden." };
   const url = normalizeUrl(tab.url);
   const selectors = await getSelectors();
@@ -210,7 +254,7 @@ async function addTab(tab, { fromPicker = false } = {}) {
   if (!data || data.price == null) return { ok: false, reason: "no-price" };
   const now = Date.now();
 
-  return mutateItems((items) => {
+  return mutate(({ items, folders }) => {
     const existing = items.find((it) => it.url === url);
     if (existing) {
       if (!fromPicker) return { ok: false, reason: "duplicate", item: existing };
@@ -226,6 +270,7 @@ async function addTab(tab, { fromPicker = false } = {}) {
     const item = {
       id: crypto.randomUUID(),
       url,
+      folderId: folders.some((f) => f.id === folderId) ? folderId : null,
       title: data.title || tab.title || url,
       image: data.image || null,
       currency: data.currency || null,
@@ -266,6 +311,7 @@ async function runCheck({ manual, ids }) {
   const selectors = await getSelectors();
   const lastHit = new Map();
   const drops = [];
+  const thumbsTodo = [];
   const total = todo.length;
   await setProgress({ running: true, done: 0, total });
 
@@ -284,6 +330,7 @@ async function runCheck({ manual, ids }) {
         if (data) {
           const prev = applyPrice(it, data, now);
           if (prev != null && data.price < prev - EPS) drops.push({ item: { ...it }, prev });
+          thumbsTodo.push({ ...it });
         } else {
           it.lastChecked = now;
           it.lastError = error || "Preis nicht gefunden";
@@ -295,6 +342,7 @@ async function runCheck({ manual, ids }) {
     await setProgress({ running: false, done: total, total, finishedAt: Date.now() });
   }
   if (settings.notify) notifyDrops(drops);
+  for (const it of thumbsTodo) await ensureThumb(it); // backfills items saved before thumbnails existed
   return { ok: true, checked: total, drops: drops.length };
 }
 
@@ -317,11 +365,13 @@ function notifyDrops(drops) {
 // ---------- messages from popup / options / picker ----------
 
 const handlers = {
-  async "add-current"({ tabId }) {
-    return addTab(await browser.tabs.get(tabId));
+  async "add-current"({ tabId, folderId }) {
+    return addTab(await browser.tabs.get(tabId), { folderId });
   },
 
-  async "start-picker"({ tabId }) {
+  async "start-picker"({ tabId, folderId }) {
+    // The popup closes while the user picks, so remember the target folder per tab.
+    await browser.storage.session.set({ [`pickerFolder:${tabId}`]: folderId ?? null });
     await browser.scripting.executeScript({ target: { tabId }, files: ["src/extract.js", "src/picker.js"] });
     return { ok: true };
   },
@@ -331,7 +381,10 @@ const handlers = {
     const selectors = await getSelectors();
     selectors[hostOf(tab.url)] = selector;
     await browser.storage.local.set({ selectors });
-    const r = await addTab(tab, { fromPicker: true });
+    const key = `pickerFolder:${tab.id}`;
+    const folderId = (await browser.storage.session.get(key))[key] ?? null;
+    await browser.storage.session.remove(key);
+    const r = await addTab(tab, { fromPicker: true, folderId });
     browser.notifications.create({
       type: "basic", iconUrl: ICON,
       title: r.ok ? (r.updated ? "Preis korrigiert" : "Zur Wishlist hinzugefügt") : "Konnte nicht hinzufügen",
@@ -340,10 +393,49 @@ const handlers = {
     return r;
   },
 
-  remove({ id }) {
-    return mutateItems((items) => {
+  async remove({ id }) {
+    await mutateItems((items) => {
       const i = items.findIndex((it) => it.id === id);
       if (i >= 0) items.splice(i, 1);
+    });
+    await browser.storage.local.remove(`thumb:${id}`);
+    return { ok: true };
+  },
+
+  "move-item"({ id, folderId }) {
+    return mutate(({ items, folders }) => {
+      const it = items.find((x) => x.id === id);
+      if (it) it.folderId = folders.some((f) => f.id === folderId) ? folderId : null;
+      return { ok: !!it };
+    });
+  },
+
+  "create-folder"({ name }) {
+    const clean = String(name || "").trim().slice(0, 40);
+    if (!clean) return { ok: false, message: "Name fehlt." };
+    return mutate(({ folders }) => {
+      const dupe = folders.find((f) => f.name.toLowerCase() === clean.toLowerCase());
+      if (dupe) return { ok: true, folder: dupe };
+      const folder = { id: crypto.randomUUID(), name: clean, createdAt: Date.now() };
+      folders.push(folder);
+      return { ok: true, folder };
+    });
+  },
+
+  "rename-folder"({ id, name }) {
+    const clean = String(name || "").trim().slice(0, 40);
+    if (!clean) return { ok: false, message: "Name fehlt." };
+    return mutate(({ folders }) => {
+      const f = folders.find((x) => x.id === id);
+      if (f) f.name = clean;
+      return { ok: !!f };
+    });
+  },
+
+  "delete-folder"({ id }) {
+    return mutate((state) => {
+      state.folders = state.folders.filter((f) => f.id !== id);
+      for (const it of state.items) if (it.folderId === id) it.folderId = null;
       return { ok: true };
     });
   },
@@ -362,9 +454,15 @@ const handlers = {
     return { ok: true };
   },
 
-  import({ items: incoming }) {
+  import({ items: incoming, folders: incomingFolders }) {
     if (!Array.isArray(incoming)) return { ok: false, message: "Keine Artikelliste in der Datei." };
-    return mutateItems((items) => {
+    return mutate(({ items, folders }) => {
+      for (const f of Array.isArray(incomingFolders) ? incomingFolders : []) {
+        if (f && typeof f.id === "string" && typeof f.name === "string" && !folders.some((x) => x.id === f.id)) {
+          folders.push({ id: f.id, name: f.name.slice(0, 40), createdAt: f.createdAt || Date.now() });
+        }
+      }
+      const folderIds = new Set(folders.map((f) => f.id));
       const known = new Set(items.map((it) => it.url));
       let added = 0;
       for (const x of incoming) {
@@ -377,6 +475,7 @@ const handlers = {
           currentPrice: x.addedPrice, lowestPrice: x.addedPrice, availability: null,
           lastChecked: null, lastError: null, source: null, ...x,
           url, id: crypto.randomUUID(), history: Array.isArray(x.history) ? x.history : [],
+          folderId: folderIds.has(x.folderId) ? x.folderId : null,
         });
         added++;
       }

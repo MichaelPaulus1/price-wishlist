@@ -6,7 +6,10 @@ const $ = (s) => document.querySelector(s);
 
 let activeTab = null;
 let items = [];
-let ui = { sort: "new", onlyReduced: false };
+let folders = [];
+let thumbs = {}; // item id → data URL
+let ui = { sort: "new", onlyReduced: false, folder: "all" }; // folder: "all" | "none" | folder id
+let editing = null; // null | { mode: "new" } | { mode: "rename", id }
 let busy = false; // add/picker in progress → don't overwrite the status line
 
 /** Tiny DOM builder; text is always set via textContent (shop titles are untrusted). */
@@ -15,6 +18,7 @@ function h(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
+    else if (k === "value") el.value = v;
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v);
   }
@@ -23,6 +27,122 @@ function h(tag, attrs = {}, ...children) {
 }
 
 const send = (msg) => browser.runtime.sendMessage(msg);
+const folderById = (id) => folders.find((f) => f.id === id) || null;
+const selectedFolder = () => folderById(ui.folder);
+const saveUi = () => browser.storage.local.set({ ui });
+
+/** Button that needs a second click within 3 s. */
+function confirmButton(label, confirmLabel, attrs, action) {
+  let armed = false;
+  const btn = h("button", {
+    ...attrs,
+    onclick: async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = confirmLabel;
+        btn.classList.add("confirm");
+        setTimeout(() => {
+          armed = false;
+          btn.textContent = label;
+          btn.classList.remove("confirm");
+        }, 3000);
+        return;
+      }
+      await action();
+    },
+  }, label);
+  return btn;
+}
+
+// ---------- folders ----------
+
+function folderInput(initial, onSubmit) {
+  const input = h("input", { class: "folder-input", type: "text", maxlength: "40", placeholder: "Ordnername", value: initial });
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    if (save && input.value.trim()) await onSubmit(input.value.trim());
+    editing = null;
+    render(); // storage updates were held back while editing
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") {
+      e.preventDefault(); // don't close the popup
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  });
+  return input;
+}
+
+function chip(id, label, list) {
+  const reduced = list.filter(isReduced).length;
+  return h("button", {
+    class: `chip${ui.folder === id ? " active" : ""}`,
+    onclick: () => {
+      ui.folder = id;
+      saveUi();
+      render();
+    },
+  },
+  label,
+  h("span", { class: "count" }, String(list.length)),
+  reduced > 0 && h("span", { class: "count down", title: `${reduced} reduziert` }, `↓${reduced}`));
+}
+
+function renderFolders() {
+  const chips = [chip("all", "Alle", items)];
+  for (const f of [...folders].sort((a, b) => a.name.localeCompare(b.name, "de"))) {
+    if (editing?.mode === "rename" && editing.id === f.id) {
+      chips.push(folderInput(f.name, (name) => send({ type: "rename-folder", id: f.id, name })));
+    } else {
+      chips.push(chip(f.id, f.name, items.filter((it) => it.folderId === f.id)));
+    }
+  }
+  const unsorted = items.filter((it) => !folderById(it.folderId));
+  if (folders.length && (unsorted.length || ui.folder === "none")) chips.push(chip("none", "Ohne Ordner", unsorted));
+  chips.push(editing?.mode === "new"
+    ? folderInput("", async (name) => {
+      const r = await send({ type: "create-folder", name });
+      if (r.ok) {
+        ui.folder = r.folder.id;
+        saveUi();
+      }
+    })
+    : h("button", {
+      class: "chip add", title: "Neuer Ordner",
+      onclick: () => {
+        editing = { mode: "new" };
+        renderFolders();
+      },
+    }, "+ Ordner"));
+  $("#folders").replaceChildren(...chips);
+
+  const f = selectedFolder();
+  $("#folder-tools").hidden = !f;
+  if (f) {
+    $("#folder-tools").replaceChildren(
+      h("button", {
+        class: "link",
+        onclick: () => {
+          editing = { mode: "rename", id: f.id };
+          renderFolders();
+        },
+      }, "Umbenennen"),
+      confirmButton("Ordner löschen", "Wirklich löschen? Artikel bleiben erhalten", { class: "link danger" }, async () => {
+        await send({ type: "delete-folder", id: f.id });
+        ui.folder = "all";
+        saveUi();
+      }),
+    );
+  }
+}
 
 // ---------- current page ----------
 
@@ -40,10 +160,16 @@ function renderCurrent() {
     return;
   }
   const existing = currentItem();
+  const target = selectedFolder();
   btn.disabled = !!existing;
-  btn.textContent = existing ? "✓ Bereits auf der Wishlist" : "Diese Seite merken";
+  btn.textContent = existing
+    ? "✓ Bereits auf der Wishlist"
+    : `Diese Seite merken${target ? ` → ${target.name}` : ""}`;
   if (existing && !$("#status").childElementCount) {
-    setStatus("muted", `Gemerkt für ${formatPrice(existing.addedPrice, existing.currency)}. Preis falsch? `, pickButton("Selbst markieren"));
+    const where = folderById(existing.folderId);
+    setStatus("muted",
+      `Gemerkt für ${formatPrice(existing.addedPrice, existing.currency)}${where ? ` in „${where.name}“` : ""}. Preis falsch? `,
+      pickButton("Selbst markieren"));
   }
 }
 
@@ -55,7 +181,7 @@ function pickButton(label) {
   return h("button", {
     class: "link",
     onclick: async () => {
-      await send({ type: "start-picker", tabId: activeTab.id });
+      await send({ type: "start-picker", tabId: activeTab.id, folderId: selectedFolder()?.id ?? null });
       window.close(); // the user now clicks on the page
     },
   }, label);
@@ -66,7 +192,7 @@ async function addCurrent() {
   busy = true;
   btn.disabled = true;
   btn.textContent = "Suche Preis …";
-  const r = await send({ type: "add-current", tabId: activeTab.id });
+  const r = await send({ type: "add-current", tabId: activeTab.id, folderId: selectedFolder()?.id ?? null });
   busy = false;
   if (r.ok) {
     renderCurrent();
@@ -78,7 +204,7 @@ async function addCurrent() {
     renderCurrent();
   } else {
     btn.disabled = false;
-    btn.textContent = "Diese Seite merken";
+    renderCurrent();
     setStatus("up", `Fehler: ${r.message || "unbekannt"}`);
   }
 }
@@ -106,26 +232,28 @@ function sparkline(it) {
   return svg;
 }
 
-function removeButton(it) {
-  let armed = false;
-  const btn = h("button", {
-    title: "Entfernen",
-    onclick: async () => {
-      if (!armed) {
-        armed = true;
-        btn.textContent = "Entfernen?";
-        btn.classList.add("confirm");
-        setTimeout(() => {
-          armed = false;
-          btn.textContent = "✕";
-          btn.classList.remove("confirm");
-        }, 3000);
-        return;
-      }
-      await send({ type: "remove", id: it.id });
-    },
-  }, "✕");
-  return btn;
+function thumbFor(it) {
+  const placeholder = () => h("div", { class: "thumb empty" });
+  const src = thumbs[it.id] || it.image;
+  if (!src) return placeholder();
+  const img = h("img", { class: "thumb", src, alt: "", referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => img.replaceWith(placeholder()), { once: true });
+  return img;
+}
+
+function moveSelect(it) {
+  if (!folders.length) return null;
+  return h("select", {
+    class: "move", title: "In Ordner verschieben",
+    onchange: (e) => send({ type: "move-item", id: it.id, folderId: e.target.value || null }),
+  },
+  h("option", { value: "" }, "Ohne Ordner"),
+  [...folders].sort((a, b) => a.name.localeCompare(b.name, "de"))
+    .map((f) => {
+      const o = h("option", { value: f.id }, f.name);
+      if (f.id === it.folderId) o.selected = true;
+      return o;
+    }));
 }
 
 function renderItem(it, isCurrent) {
@@ -148,9 +276,7 @@ function renderItem(it, isCurrent) {
   }, "↻");
 
   return h("li", { class: ["item", reduced && "reduced", raised && "raised", isCurrent && "current"].filter(Boolean).join(" ") },
-    it.image
-      ? h("img", { class: "thumb", src: it.image, alt: "", referrerpolicy: "no-referrer", loading: "lazy" })
-      : h("div", { class: "thumb" }),
+    thumbFor(it),
     h("div", { class: "info" },
       h("a", {
         class: "title", title: it.title, href: it.url,
@@ -170,14 +296,22 @@ function renderItem(it, isCurrent) {
         h("span", { class: `delta ${reduced ? "down" : "up"}` }, `${pct > 0 ? "+" : "−"}${Math.abs(pct).toFixed(0)} %`)),
       it.lowestPrice != null && it.lowestPrice < it.currentPrice - 0.005 &&
         h("div", { class: "low" }, `Tiefst ${formatPrice(it.lowestPrice, it.currency)}`),
-      h("div", { class: "actions" }, checkBtn, removeButton(it)),
+      h("div", { class: "actions" },
+        moveSelect(it),
+        checkBtn,
+        confirmButton("✕", "Entfernen?", { title: "Entfernen" }, () => send({ type: "remove", id: it.id }))),
     ),
   );
 }
 
-function sorted(list) {
-  const out = ui.onlyReduced ? list.filter(isReduced) : [...list];
+function visibleItems() {
+  let out = items;
+  if (ui.folder === "none") out = out.filter((it) => !folderById(it.folderId));
+  else if (ui.folder !== "all") out = out.filter((it) => it.folderId === ui.folder);
+  if (ui.onlyReduced) out = out.filter(isReduced);
+  out = [...out];
   if (ui.sort === "saving") out.sort((a, b) => pctChange(a.addedPrice, a.currentPrice) - pctChange(b.addedPrice, b.currentPrice));
+  else if (ui.sort === "price") out.sort((a, b) => (a.currentPrice ?? Infinity) - (b.currentPrice ?? Infinity));
   else if (ui.sort === "name") out.sort((a, b) => a.title.localeCompare(b.title, "de"));
   else out.sort((a, b) => b.addedAt - a.addedAt);
   return out;
@@ -189,9 +323,13 @@ function renderList() {
   $("#summary").textContent = items.length
     ? `${items.length} Artikel${reducedCount ? ` · ${reducedCount} reduziert` : ""}`
     : "";
-  $("#empty").hidden = items.length > 0;
+  const list = visibleItems();
   $("#toolbar").hidden = items.length === 0;
-  $("#list").replaceChildren(...sorted(items).map((it) => renderItem(it, it === cur)));
+  $("#empty").hidden = list.length > 0;
+  $("#empty").textContent = items.length === 0
+    ? "Noch nichts gemerkt. Öffne eine Produktseite und klicke „Diese Seite merken“."
+    : ui.onlyReduced ? "Hier ist nichts reduziert." : "Dieser Ordner ist leer.";
+  $("#list").replaceChildren(...list.map((it) => renderItem(it, it === cur)));
 }
 
 function renderProgress(check) {
@@ -203,6 +341,8 @@ function renderProgress(check) {
 }
 
 function render() {
+  if (ui.folder !== "all" && ui.folder !== "none" && !selectedFolder()) ui.folder = "all";
+  renderFolders();
   renderCurrent();
   renderList();
 }
@@ -211,9 +351,11 @@ function render() {
 
 async function init() {
   [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
-  const stored = await browser.storage.local.get({ items: [], ui });
-  items = stored.items;
+  const stored = await browser.storage.local.get(null);
+  items = stored.items || [];
+  folders = stored.folders || [];
   ui = { ...ui, ...stored.ui };
+  for (const [k, v] of Object.entries(stored)) if (k.startsWith("thumb:") && v?.data) thumbs[k.slice(6)] = v.data;
   $("#sort").value = ui.sort;
   $("#only-reduced").checked = ui.onlyReduced;
 
@@ -223,11 +365,24 @@ async function init() {
   render();
 
   browser.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.items) {
-      items = changes.items.newValue || [];
-      render();
-    }
     if (area === "session" && changes.check) renderProgress(changes.check.newValue);
+    if (area !== "local") return;
+    let dirty = false;
+    if (changes.items) {
+      items = changes.items.newValue || [];
+      dirty = true;
+    }
+    if (changes.folders) {
+      folders = changes.folders.newValue || [];
+      dirty = true;
+    }
+    for (const [k, c] of Object.entries(changes)) {
+      if (!k.startsWith("thumb:")) continue;
+      if (c.newValue?.data) thumbs[k.slice(6)] = c.newValue.data;
+      else delete thumbs[k.slice(6)];
+      dirty = true;
+    }
+    if (dirty && !editing) render();
   });
 
   $("#add").addEventListener("click", addCurrent);
@@ -239,7 +394,6 @@ async function init() {
   $("#perm-fix").addEventListener("click", async () => {
     if (await browser.permissions.request({ origins: ["<all_urls>"] })) $("#perm-banner").hidden = true;
   });
-  const saveUi = () => browser.storage.local.set({ ui });
   $("#sort").addEventListener("change", (e) => {
     ui.sort = e.target.value;
     saveUi();

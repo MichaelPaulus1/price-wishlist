@@ -64,8 +64,9 @@ async function renderCount() {
 }
 
 async function exportData() {
-  const { items, selectors } = await browser.storage.local.get({ items: [], selectors: {} });
-  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), items, selectors }, null, 2)], { type: "application/json" });
+  const { items, folders, selectors } = await browser.storage.local.get({ items: [], folders: [], selectors: {} });
+  const data = { version: 2, exportedAt: new Date().toISOString(), folders, items, selectors };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `preis-wishlist-${new Date().toISOString().slice(0, 10)}.json`;
@@ -77,7 +78,7 @@ async function importData(file) {
   const status = $("#data-status");
   try {
     const data = JSON.parse(await file.text());
-    const r = await browser.runtime.sendMessage({ type: "import", items: data.items });
+    const r = await browser.runtime.sendMessage({ type: "import", items: data.items, folders: data.folders });
     if (!r.ok) throw new Error(r.message);
     if (data.selectors && typeof data.selectors === "object") {
       const { selectors } = await browser.storage.local.get({ selectors: {} });
