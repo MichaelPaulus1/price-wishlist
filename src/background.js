@@ -140,18 +140,19 @@ browser.notifications.onClicked.addListener(async (id) => {
 
 // ---------- extraction ----------
 
-async function extractInTab(tabId, selector) {
+/** `sels` = { item, host }: the price element picked for this item / last picked on this shop. */
+async function extractInTab(tabId, sels) {
   await browser.scripting.executeScript({ target: { tabId }, files: ["src/extract.js"] });
   const [res] = await browser.scripting.executeScript({
     target: { tabId },
-    func: (sel) => PW_extract(document, location.href, sel),
-    args: [selector || null],
+    func: (s) => PW_extract(document, location.href, s),
+    args: [{ item: sels?.item || null, host: sels?.host || null }],
   });
   if (res?.error) throw new Error(String(res.error.message || res.error));
   return res?.result ?? null;
 }
 
-async function extractViaFetch(url, selector) {
+async function extractViaFetch(url, sels) {
   let res;
   try {
     res = await fetch(url, {
@@ -165,7 +166,7 @@ async function extractViaFetch(url, selector) {
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const doc = new DOMParser().parseFromString(await res.text(), "text/html");
-  return PW_extract(doc, res.url || url, selector);
+  return PW_extract(doc, res.url || url, sels);
 }
 
 function waitForTabComplete(tabId, timeout) {
@@ -189,21 +190,21 @@ function waitForTabComplete(tabId, timeout) {
 }
 
 /** For shops that render the price with JavaScript: load the page in a background tab. */
-async function extractViaTab(url, selector) {
+async function extractViaTab(url, sels) {
   const tab = await browser.tabs.create({ url, active: false });
   try {
     await waitForTabComplete(tab.id, TAB_TIMEOUT_MS);
     await sleep(TAB_SETTLE_MS);
-    return await extractInTab(tab.id, selector);
+    return await extractInTab(tab.id, sels);
   } finally {
     browser.tabs.remove(tab.id).catch(() => {});
   }
 }
 
-async function fetchPrice(url, selector, allowTab) {
+async function fetchPrice(url, sels, allowTab) {
   let error;
   try {
-    const data = await extractViaFetch(url, selector);
+    const data = await extractViaFetch(url, sels);
     if (data?.price != null) return { data };
     error = "Preis nicht im HTML gefunden";
   } catch (e) {
@@ -211,7 +212,7 @@ async function fetchPrice(url, selector, allowTab) {
   }
   if (allowTab) {
     try {
-      const data = await extractViaTab(url, selector);
+      const data = await extractViaTab(url, sels);
       if (data?.price != null) return { data };
       error = "Preis auch im Tab nicht gefunden";
     } catch (e) {
@@ -227,6 +228,7 @@ function applyPrice(it, data, now) {
   it.currentPrice = data.price;
   it.lastChecked = now;
   it.lastError = null;
+  delete it.suspect;
   if (data.availability) it.availability = data.availability;
   if (!it.currency && data.currency) it.currency = data.currency;
   if (!it.image && data.image) it.image = data.image;
@@ -238,6 +240,19 @@ function applyPrice(it, data, now) {
   return prev;
 }
 
+// A background check that suddenly reads a fraction or a multiple of the last price
+// has most likely hit another product's price (recommendations, "alternative items").
+// Such readings are held back until the user confirms them in the popup.
+const PLAUSIBLE_MIN = 0.4;
+const PLAUSIBLE_MAX = 2.5;
+const isPlausible = (prev, price) => prev == null || (price >= prev * PLAUSIBLE_MIN && price <= prev * PLAUSIBLE_MAX);
+
+function recomputeFromHistory(it) {
+  const last = it.history[it.history.length - 1];
+  if (last) it.currentPrice = last.p;
+  it.lowestPrice = it.history.length ? Math.min(...it.history.map((h) => h.p)) : it.currentPrice;
+}
+
 // ---------- adding ----------
 
 async function addTab(tab, opts = {}) {
@@ -246,11 +261,12 @@ async function addTab(tab, opts = {}) {
   return r;
 }
 
-async function addTabInner(tab, { fromPicker = false, folderId = null } = {}) {
+async function addTabInner(tab, { fromPicker = false, folderId = null, pickedSelector = null } = {}) {
   if (!/^https?:/.test(tab.url || "")) return { ok: false, reason: "error", message: "Diese Seite kann nicht gemerkt werden." };
   const url = normalizeUrl(tab.url);
   const selectors = await getSelectors();
-  const data = await extractInTab(tab.id, selectors[hostOf(tab.url)]);
+  const known = (await loadItems()).find((it) => it.url === url);
+  const data = await extractInTab(tab.id, { item: pickedSelector || known?.selector, host: selectors[hostOf(tab.url)] });
   if (!data || data.price == null) return { ok: false, reason: "no-price" };
   const now = Date.now();
 
@@ -264,6 +280,7 @@ async function addTabInner(tab, { fromPicker = false, folderId = null } = {}) {
         existing.history = [];
         existing.lowestPrice = null;
       }
+      if (pickedSelector) existing.selector = pickedSelector;
       applyPrice(existing, data, now);
       return { ok: true, updated: true, item: existing };
     }
@@ -282,6 +299,7 @@ async function addTabInner(tab, { fromPicker = false, folderId = null } = {}) {
       lastChecked: null,
       lastError: null,
       source: data.source,
+      selector: pickedSelector || null,
       history: [],
     };
     applyPrice(item, data, now);
@@ -317,17 +335,21 @@ async function runCheck({ manual, ids }) {
 
   try {
     for (let i = 0; i < total; i++) {
-      const { id, url } = todo[i];
+      const { id, url, selector } = todo[i];
       const host = hostOf(url);
       const wait = (lastHit.get(host) || 0) + SAME_HOST_GAP_MS - Date.now();
       if (wait > 0) await sleep(wait);
-      const { data, error } = await fetchPrice(url, selectors[host], allowTab);
+      const { data, error } = await fetchPrice(url, { item: selector, host: selectors[host] }, allowTab);
       lastHit.set(host, Date.now());
       const now = Date.now();
       await mutateItems((items) => {
         const it = items.find((x) => x.id === id);
         if (!it) return; // removed meanwhile
-        if (data) {
+        if (data && !isPlausible(it.currentPrice, data.price)) {
+          it.lastChecked = now;
+          it.lastError = null;
+          it.suspect = { p: data.price, t: now, source: data.source };
+        } else if (data) {
           const prev = applyPrice(it, data, now);
           if (prev != null && data.price < prev - EPS) drops.push({ item: { ...it }, prev });
           thumbsTodo.push({ ...it });
@@ -384,13 +406,44 @@ const handlers = {
     const key = `pickerFolder:${tab.id}`;
     const folderId = (await browser.storage.session.get(key))[key] ?? null;
     await browser.storage.session.remove(key);
-    const r = await addTab(tab, { fromPicker: true, folderId });
+    const r = await addTab(tab, { fromPicker: true, folderId, pickedSelector: selector });
     browser.notifications.create({
       type: "basic", iconUrl: ICON,
       title: r.ok ? (r.updated ? "Preis korrigiert" : "Zur Wishlist hinzugefügt") : "Konnte nicht hinzufügen",
       message: r.ok ? `${r.item.title.slice(0, 80)}: ${formatPrice(r.item.currentPrice, r.item.currency)}` : "Der markierte Preis war nicht lesbar.",
     });
     return r;
+  },
+
+  /** The user confirms a reading the plausibility check held back. */
+  "accept-suspect"({ id }) {
+    return mutateItems((items) => {
+      const it = items.find((x) => x.id === id);
+      if (!it?.suspect) return { ok: false };
+      applyPrice(it, { price: it.suspect.p }, it.suspect.t);
+      return { ok: true };
+    });
+  },
+
+  "dismiss-suspect"({ id }) {
+    return mutateItems((items) => {
+      const it = items.find((x) => x.id === id);
+      if (it) delete it.suspect;
+      return { ok: !!it };
+    });
+  },
+
+  /** Remove a wrong reading from the price history (current/lowest price follow). */
+  "delete-price-point"({ id, t }) {
+    return mutateItems((items) => {
+      const it = items.find((x) => x.id === id);
+      if (!it || it.history.length <= 1) return { ok: false };
+      const i = it.history.findIndex((h) => h.t === t);
+      if (i < 0) return { ok: false };
+      it.history.splice(i, 1);
+      recomputeFromHistory(it);
+      return { ok: true };
+    });
   },
 
   async remove({ id }) {

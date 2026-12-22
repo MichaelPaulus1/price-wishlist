@@ -5,7 +5,7 @@
  * Requires extract.js (PW_parsePrice) to be injected first.
  */
 (() => {
-  /* global PW_parsePrice */
+  /* global PW_parsePrice, PW_priceText */
   if (window.__pwPickerActive) return;
   window.__pwPickerActive = true;
 
@@ -45,8 +45,9 @@
 
   function onClick(e) {
     swallow(e);
-    const el = current || e.target;
-    const text = (el.getAttribute("content") || el.textContent || "").trim();
+    // A click usually lands on one part of a split price ("679," | "99" | "€"): take the whole price.
+    const el = (current || e.target).closest(".a-price") || current || e.target;
+    const text = PW_priceText(el);
     if (PW_parsePrice(text) == null) {
       hint.textContent = "Hier ist kein Preis erkennbar – bitte direkt auf die Zahl klicken (Esc bricht ab)";
       hint.style.background = "#b35900";
@@ -66,28 +67,49 @@
 
   const unstableClass = (c) => /\d{3,}|^(is-|has-)|active|hover|focus|selected|^css-|^sc-/.test(c) || c.length > 40;
 
-  function selectorFor(el) {
-    const parts = [];
-    let node = el;
-    while (node && node.nodeType === 1 && node !== document.documentElement) {
-      if (node.id && !/\d{3,}/.test(node.id) && document.querySelectorAll(`#${CSS.escape(node.id)}`).length === 1) {
-        parts.unshift(`#${CSS.escape(node.id)}`);
-        break;
-      }
-      let part = node.localName;
-      const classes = [...node.classList].filter((c) => !unstableClass(c)).slice(0, 2);
-      if (classes.length) part += classes.map((c) => `.${CSS.escape(c)}`).join("");
-      const parent = node.parentElement;
-      if (parent) {
-        const same = [...parent.children].filter((s) => s.matches(part));
-        if (same.length > 1) part += `:nth-of-type(${[...parent.children].filter((s) => s.localName === node.localName).indexOf(node) + 1})`;
-      }
-      parts.unshift(part);
-      const sel = parts.join(" > ");
-      if (document.querySelector(sel) === el) return sel;
-      node = parent;
+  // Ids like "CardInstanceWGrh5kVerIZWjr6AaTKhvQ" change per page load.
+  const stableId = (node) =>
+    !!node.id && !/\d{3,}|[A-Za-z0-9]{20,}/.test(node.id) &&
+    document.querySelectorAll(`#${CSS.escape(node.id)}`).length === 1;
+
+  function partFor(node) {
+    let part = node.localName;
+    const classes = [...node.classList].filter((c) => !unstableClass(c)).slice(0, 2);
+    if (classes.length) part += classes.map((c) => `.${CSS.escape(c)}`).join("");
+    const parent = node.parentElement;
+    if (parent && [...parent.children].filter((s) => s.matches(part)).length > 1) {
+      part += `:nth-of-type(${[...parent.children].filter((s) => s.localName === node.localName).indexOf(node) + 1})`;
     }
-    return parts.join(" > ");
+    return part;
+  }
+
+  const matchesOnly = (sel, el) => {
+    try {
+      const all = document.querySelectorAll(sel);
+      return all.length === 1 && all[0] === el;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * A selector that matches exactly this element, anchored at the nearest ancestor
+   * with a stable id (on Amazon the buy box). Being the *only* match, not just the
+   * first, keeps price boxes that show up elsewhere on the page later from matching.
+   */
+  function selectorFor(el) {
+    if (stableId(el)) return `#${CSS.escape(el.id)}`;
+    let anchor = el.parentElement;
+    for (let depth = 0; anchor && depth < 12 && !stableId(anchor); depth++) anchor = anchor.parentElement;
+    if (anchor && !stableId(anchor)) anchor = null;
+    const prefix = anchor ? `#${CSS.escape(anchor.id)} ` : "";
+    const parts = [];
+    for (let node = el; node && node !== anchor && node !== document.documentElement; node = node.parentElement) {
+      parts.unshift(partFor(node));
+      const sel = prefix + parts.join(" > ");
+      if (matchesOnly(sel, el)) return sel;
+    }
+    return prefix + parts.join(" > ");
   }
 
   const opts = { capture: true };

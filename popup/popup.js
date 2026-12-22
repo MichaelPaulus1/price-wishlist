@@ -10,6 +10,7 @@ let folders = [];
 let thumbs = {}; // item id → data URL
 let ui = { sort: "new", onlyReduced: false, folder: "all" }; // folder: "all" | "none" | folder id
 let editing = null; // null | { mode: "new" } | { mode: "rename", id }
+const expanded = new Set(); // item ids whose price history is shown
 let busy = false; // add/picker in progress → don't overwrite the status line
 
 /** Tiny DOM builder; text is always set via textContent (shop titles are untrusted). */
@@ -227,9 +228,40 @@ function sparkline(it) {
   line.setAttribute("points", coords.join(" "));
   svg.append(line);
   const title = document.createElementNS(NS, "title");
-  title.textContent = `${it.history.length} Preisstände seit ${formatDate(it.history[0].t)}`;
+  title.textContent = `${it.history.length} Preisstände seit ${formatDate(it.history[0].t)} – klicken für Details`;
   svg.append(title);
+  svg.addEventListener("click", () => {
+    if (expanded.has(it.id)) expanded.delete(it.id);
+    else expanded.add(it.id);
+    renderList();
+  });
   return svg;
+}
+
+const formatDateTime = (ts) =>
+  new Date(ts).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+/** Price history with a delete button per entry, for readings that hit the wrong price. */
+function historyList(it) {
+  if (!expanded.has(it.id) || it.history.length < 2) return null;
+  return h("ul", { class: "history" },
+    [...it.history].reverse().map((entry) =>
+      h("li", {},
+        h("span", { class: "muted" }, formatDateTime(entry.t)),
+        h("span", {}, formatPrice(entry.p, it.currency)),
+        confirmButton("✕", "Löschen?", { class: "link danger", title: "Falsch erkannten Preis aus dem Verlauf löschen" },
+          () => send({ type: "delete-price-point", id: it.id, t: entry.t })))));
+}
+
+/** A reading the background check held back because it was far off the last price. */
+function suspectBox(it) {
+  if (!it.suspect) return null;
+  return h("div", { class: "suspect" },
+    h("span", { class: "warn" },
+      `⚠ ${formatDateTime(it.suspect.t)}: ${formatPrice(it.suspect.p, it.currency)} erkannt, weit weg vom bisherigen Preis. Nicht übernommen. `),
+    h("button", { class: "link", onclick: () => send({ type: "accept-suspect", id: it.id }) }, "Übernehmen"),
+    " · ",
+    h("button", { class: "link", onclick: () => send({ type: "dismiss-suspect", id: it.id }) }, "Verwerfen"));
 }
 
 function thumbFor(it) {
@@ -287,7 +319,9 @@ function renderItem(it, isCurrent) {
         },
       }, it.title),
       metaEl,
+      suspectBox(it),
       sparkline(it),
+      historyList(it),
     ),
     h("div", { class: "prices" },
       h("div", { class: "now" }, formatPrice(it.currentPrice, it.currency)),

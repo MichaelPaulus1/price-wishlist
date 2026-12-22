@@ -4,7 +4,10 @@ Firefox-Addon: Artikel aus Online-Shops auf eine Wishlist setzen und sehen, ob s
 
 - **Merken**: Auf einer Produktseite aufs Icon klicken und dann „Diese Seite merken“ wählen. Titel, Bild und Preis werden automatisch erkannt
   (JSON-LD `schema.org/Product`, Meta-Tags, Microdata, eigene Regeln für Amazon).
-- **Kein Preis erkannt oder falscher Preis?** Mit „Preis auf der Seite markieren“ klickst du den Preis selbst an. Das Addon merkt sich das Element für diesen Shop.
+- **Kein Preis erkannt oder falscher Preis?** Mit „Preis auf der Seite markieren“ klickst du den Preis selbst an. Das Addon merkt sich das Element
+  für diesen Artikel (und als Vorschlag für den Shop), verankert an einem festen Bereich der Seite.
+- **Schutz vor Fehlgriffen:** Liest die Hintergrundprüfung plötzlich weniger als 40 % oder mehr als 250 % des letzten Preises, wird der Wert
+  nicht übernommen, sondern im Popup zur Bestätigung angezeigt. Ein Klick auf die Verlaufskurve zeigt alle Preisstände; falsche lassen sich löschen.
 - **Preisprüfung** läuft im Hintergrund (Standard alle 6 h, einstellbar). Das Popup zeigt den aktuellen Preis, den Preis beim Merken, die Änderung in % und den Tiefstpreis
   sowie eine kleine Verlaufskurve.
 - **Badge** am Icon zeigt die Anzahl reduzierter Artikel. Sinkt ein Preis, kommt eine Desktop-Benachrichtigung.

@@ -176,16 +176,41 @@
 
   // ---------- site-specific ----------
 
+  // Every selector is anchored at the buy box: Amazon puts other products' prices
+  // (sponsored, "alternative items", bundles) above the real one in the DOM.
   const SITE_SELECTORS = [
     [/(^|\.)amazon\.[a-z.]+$/, [
-      "#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen",
-      "#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen",
-      "#corePrice_desktop .a-price .a-offscreen",
-      "#tp_price_block_total_price_ww .a-offscreen",
+      "#corePriceDisplay_desktop_feature_div .priceToPay",
+      "#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price)",
+      "#apex-pricetopay-accessibility-label",
+      "#corePrice_feature_div .a-price:not(.a-text-price)",
+      "#corePrice_desktop .a-price:not(.a-text-price)",
+      "#tp_price_block_total_price_ww .a-price",
       "#priceblock_dealprice",
       "#priceblock_ourprice",
+      "#usedBuySection .offer-price", // only used offers ("Kaufen Gebraucht")
     ]],
   ];
+
+  /**
+   * Visible price text of an element. Handles Amazon-style split prices, where the
+   * screen-reader copy (.a-offscreen) is often empty and the visible price is
+   * spread over .a-price-whole / .a-price-fraction / .a-price-symbol.
+   */
+  function textOf(el) {
+    const attr = el.getAttribute("content") || el.value;
+    if (attr) return String(attr).trim();
+    const offscreen = el.querySelector(".a-offscreen");
+    if (offscreen && offscreen.textContent.trim()) return offscreen.textContent.trim();
+    const whole = el.querySelector(".a-price-whole");
+    if (whole) {
+      const digits = whole.textContent.replace(/[^\d.,]/g, "").replace(/[.,]$/, "");
+      const fraction = (el.querySelector(".a-price-fraction")?.textContent || "").replace(/\D/g, "");
+      const symbol = (el.querySelector(".a-price-symbol")?.textContent || "").trim();
+      return `${digits}${fraction ? `,${fraction}` : ""} ${symbol}`.trim();
+    }
+    return (el.textContent || "").trim();
+  }
 
   // ---------- main ----------
 
@@ -202,7 +227,13 @@
     }
   }
 
-  function extract(doc, pageUrl, customSelector) {
+  /**
+   * @param selectors { item, host }: the element the user picked for this item, and
+   *   the one picked last on this shop. A plain string counts as the host selector.
+   */
+  function extract(doc, pageUrl, selectors) {
+    const { item: itemSelector = null, host: hostSelector = null } =
+      typeof selectors === "string" ? { host: selectors } : selectors || {};
     let host = "";
     try {
       host = new URL(pageUrl).hostname;
@@ -214,8 +245,6 @@
       const v = el && (el.getAttribute("content") || el.getAttribute("value"));
       return v ? v.trim() : null;
     };
-    const textOf = (el) => (el.getAttribute("content") || el.value || el.textContent || "").trim();
-
     const products = findProducts(readJsonLd(doc));
     const product = chooseProduct(products, pageUrl);
     const offer = product ? priceFromProduct(product, pageUrl) : null;
@@ -240,8 +269,12 @@
       }
     };
 
-    fromElement(customSelector, "selector");
+    // Order: what the user picked for this very item, then the built-in shop rules,
+    // then the shop-wide pick (it was made on another product page of the shop, so
+    // on big shops like Amazon it may point at the wrong price here).
+    fromElement(itemSelector, "selector");
     for (const [re, sels] of SITE_SELECTORS) if (re.test(host)) sels.forEach((s) => fromElement(s, "site"));
+    fromElement(hostSelector, "selector");
 
     if (r.price == null && offer) {
       r.price = offer.price;
@@ -311,8 +344,9 @@
     );
   }
 
-  const api = { extract, parsePrice, detectCurrency, _internal: { findProducts, chooseProduct, priceFromProduct, availabilityOf, decodeEntities, stripCommentMarkers } };
+  const api = { extract, parsePrice, detectCurrency, _internal: { findProducts, chooseProduct, priceFromProduct, availabilityOf, decodeEntities, stripCommentMarkers, textOf } };
   root.PW_extract = extract;
   root.PW_parsePrice = parsePrice;
+  root.PW_priceText = textOf;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

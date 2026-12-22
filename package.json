@@ -12,6 +12,7 @@
     "release": "node scripts/release.mjs"
   },
   "devDependencies": {
+    "linkedom": "0.18.15",
     "web-ext": "10.10.0"
   },
   "engines": {

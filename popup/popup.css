@@ -46,6 +46,10 @@ h1 { font-size: 15px; margin: 0; }
 .actions { margin-top: 4px; display: flex; gap: 4px; justify-content: flex-end; }
 .actions button { padding: 1px 6px; font-size: 11.5px; }
 .actions button.confirm { color: var(--up); border-color: var(--up); }
-.spark { display: block; margin-top: 4px; }
+.spark { display: block; margin-top: 4px; cursor: pointer; }
+.suspect { font-size: 11.5px; margin-top: 3px; }
+.history { list-style: none; margin: 4px 0 0; padding: 4px 8px; background: var(--bg-soft); border-radius: 6px; font-size: 11.5px; max-height: 140px; overflow-y: auto; }
+.history li { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 1px 0; }
+.history li span:first-child { flex: 1; }
 .spark polyline { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .reduced .spark polyline { stroke: var(--down); }
