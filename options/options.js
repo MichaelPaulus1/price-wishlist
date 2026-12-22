@@ -105,6 +105,7 @@ $("#import-file").addEventListener("change", (e) => e.target.files[0] && importD
 browser.permissions.onAdded.addListener(renderPermission);
 browser.permissions.onRemoved.addListener(renderPermission);
 
+$("#version").textContent = `v${browser.runtime.getManifest().version}`;
 renderPermission();
 loadSettings();
 renderSelectors();

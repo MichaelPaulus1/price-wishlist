@@ -421,6 +421,12 @@ async function init() {
 
   $("#add").addEventListener("click", addCurrent);
   $("#check").addEventListener("click", () => send({ type: "check-all" }));
+  const { version } = browser.runtime.getManifest();
+  $("#info").title = `Preis-Wishlist ${version}\nKlicken: Änderungen dieser Version`;
+  $("#info").addEventListener("click", () => {
+    browser.tabs.create({ url: `https://github.com/MichaelPaulus1/price-wishlist/releases/tag/v${version}` });
+    window.close();
+  });
   $("#settings").addEventListener("click", () => {
     browser.runtime.openOptionsPage();
     window.close();
