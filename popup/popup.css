@@ -1,7 +1,7 @@
 body { width: 460px; max-height: 590px; }
 header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 h1 { font-size: 15px; margin: 0; }
-.info {
+.version-info {
   width: 16px; height: 16px; padding: 0; border-radius: 50%; font: italic 600 11px/14px Georgia, serif;
   color: var(--muted); background: none; text-align: center;
 }
