@@ -34,7 +34,7 @@ jobs:
       - name: web-ext lint (Mozilla's add-on validator, incl. unsafe DOM/eval checks)
         run: npx web-ext lint --self-hosted --warnings-as-errors
       - name: Dependency audit (build tooling; the add-on itself has no dependencies)
-        run: npm audit --audit-level=high
+        run: npm audit --json | node scripts/audit-gate.mjs # high/critical fail; dated exceptions in the script
       - name: Build unsigned package
         run: npx web-ext build --overwrite-dest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -35,7 +35,7 @@ npx web-ext lint
 GitHub Actions ([`.github/workflows/`](.github/workflows/)):
 
 - **Jeder Push/PR:** Tests, `web-ext lint` (Mozillas Addon-Prüfung inkl. unsicherer DOM-/`eval`-Muster, Warnungen = Fehler),
-  `npm audit` (ab „high“), **zizmor** (Sicherheits-Lint der Workflows), **CodeQL** (statische Analyse, auch wöchentlich),
+  `npm audit` (ab „high“, befristete Ausnahmen in [`scripts/audit-gate.mjs`](scripts/audit-gate.mjs)), **zizmor** (Sicherheits-Lint der Workflows), **CodeQL** (statische Analyse, auch wöchentlich),
   unsigniertes ZIP als Build-Artefakt.
 - **Tag `v*`:** zusätzlich `web-ext sign --channel=unlisted` (Mozilla signiert, nicht öffentlich gelistet), Build-Provenance-Attestierung
   und ein GitHub-Release mit `price-wishlist-<version>.xpi` und `updates.json`.
