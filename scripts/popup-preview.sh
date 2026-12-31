@@ -2,7 +2,7 @@
 # Render the popup with sample data (tests/preview/stub.js) in headless Firefox,
 # dark and light, so layout changes can be checked before a release.
 # Usage: scripts/popup-preview.sh [output-dir]   → popup-dark.png, popup-light.png
-# The price history of the second item is shown expanded.
+# The first item shows the target price input, the second its expanded price history.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,7 +14,7 @@ mkdir -p "$out"
 cp -r "$repo/popup" "$repo/src" "$repo/icons" "$work/"
 cp "$repo/tests/preview/stub.js" "$work/popup/stub.js"
 sed -i 's|<script src="../src/shared.js"></script>|<script src="stub.js"></script>\n  <script src="../src/shared.js"></script>|; s|<body>|<body style="width:460px">|' "$work/popup/popup.html"
-sed -i 's/^const expanded = new Set();/const expanded = new Set(["2"]);/' "$work/popup/popup.js"
+sed -i 's/^const expanded = new Set();/const expanded = new Set(["2"]);/; s/^let editing = null;/let editing = { mode: "target", id: "1" };/' "$work/popup/popup.js"
 
 for scheme in dark light; do
   profile="$work/profile-$scheme"

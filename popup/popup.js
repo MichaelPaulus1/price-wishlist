@@ -1,7 +1,7 @@
 /* global PWShared */
 "use strict";
 
-const { formatPrice, formatDate, relTime, hostOf, normalizeUrl, isReduced, isRaised, pctChange } = PWShared;
+const { formatPrice, formatDate, relTime, hostOf, normalizeUrl, isReduced, isRaised, pctChange, targetReached } = PWShared;
 const $ = (s) => document.querySelector(s);
 
 let activeTab = null;
@@ -9,7 +9,7 @@ let items = [];
 let folders = [];
 let thumbs = {}; // item id → data URL
 let ui = { sort: "new", onlyReduced: false, folder: "all" }; // folder: "all" | "none" | folder id
-let editing = null; // null | { mode: "new" } | { mode: "rename", id }
+let editing = null; // null | { mode: "new" } | { mode: "rename", id } | { mode: "target", id }
 const expanded = new Set(); // item ids whose price history is shown
 let busy = false; // add/picker in progress → don't overwrite the status line
 
@@ -264,6 +264,61 @@ function suspectBox(it) {
     h("button", { class: "link", onclick: () => send({ type: "dismiss-suspect", id: it.id }) }, "Verwerfen"));
 }
 
+/** Target price: a link to set it, the current value, or the input while editing. */
+function targetBox(it) {
+  if (editing?.mode === "target" && editing.id === it.id) return targetInput(it);
+  const edit = (label, cls) => h("button", {
+    class: `link ${cls}`, title: "Wunschpreis ändern – leer lassen zum Entfernen",
+    onclick: () => {
+      editing = { mode: "target", id: it.id };
+      renderList();
+    },
+  }, label);
+  if (it.targetPrice == null) return h("div", { class: "target" }, edit("Wunschpreis setzen", "quiet"));
+  const price = formatPrice(it.targetPrice, it.currency);
+  return h("div", { class: "target" }, targetReached(it)
+    ? edit(`✓ Wunschpreis ${price} erreicht`, "down")
+    : [edit(`Wunschpreis ${price}`, "quiet"),
+      h("span", { class: "muted" }, ` · noch ${formatPrice(it.currentPrice - it.targetPrice, it.currency)}`)]);
+}
+
+function targetInput(it) {
+  const input = h("input", {
+    class: "target-input", type: "text", inputmode: "decimal", placeholder: "z. B. 600", "aria-label": "Wunschpreis",
+    value: it.targetPrice == null ? "" : it.targetPrice.toFixed(2).replace(".", ","),
+  });
+  const session = editing;
+  let done = false;
+  const close = () => {
+    done = true;
+    if (editing === session) editing = null;
+    render(); // storage updates were held back while editing
+  };
+  const save = async () => {
+    if (done) return;
+    const r = await send({ type: "set-target", id: it.id, text: input.value });
+    if (done) return;
+    if (r?.ok) close();
+    else input.classList.add("invalid");
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") save();
+    if (e.key === "Escape") {
+      e.preventDefault(); // don't close the popup
+      close();
+    }
+  });
+  input.addEventListener("blur", async () => {
+    await save();
+    if (!done) close(); // unreadable input: keep the old value
+  });
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  });
+  return h("div", { class: "target" }, "Wunschpreis ", input, h("span", { class: "muted", title: "Enter speichert, Esc bricht ab, leer entfernt den Wunschpreis" }, " ↵ Enter"));
+}
+
 function thumbFor(it) {
   const placeholder = () => h("div", { class: "thumb empty" });
   const src = thumbs[it.id] || it.image;
@@ -320,6 +375,7 @@ function renderItem(it, isCurrent) {
       }, it.title),
       metaEl,
       suspectBox(it),
+      targetBox(it),
       sparkline(it),
       historyList(it),
     ),

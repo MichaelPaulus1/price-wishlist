@@ -10,7 +10,9 @@ Firefox-Addon: Artikel aus Online-Shops auf eine Wishlist setzen und sehen, ob s
   nicht übernommen, sondern im Popup zur Bestätigung angezeigt. Ein Klick auf die Verlaufskurve zeigt alle Preisstände; falsche lassen sich löschen.
 - **Preisprüfung** läuft im Hintergrund (Standard alle 6 h, einstellbar). Das Popup zeigt den aktuellen Preis, den Preis beim Merken, die Änderung in % und den Tiefstpreis
   sowie eine kleine Verlaufskurve.
-- **Badge** am Icon zeigt die Anzahl reduzierter Artikel. Sinkt ein Preis, kommt eine Desktop-Benachrichtigung.
+- **Alarm** per Desktop-Benachrichtigung ab einem einstellbaren Preisnachlass (Standard 10 %). Verglichen wird mit dem Preis beim Merken,
+  nach einem Alarm mit dem zuletzt gemeldeten Preis. Das **Badge** am Icon zählt die Artikel, die mindestens so stark reduziert sind.
+- **Wunschpreis** pro Artikel (optional, im Popup unter dem Artikel): meldet sich, sobald der Preis ihn erreicht, unabhängig von der Prozent-Schwelle.
 - **Ordner** (z. B. „Kameras“) in der Leiste oben im Popup. Neue Artikel landen im gewählten Ordner, verschieben geht pro Artikel.
 - Alles bleibt lokal (`storage.local`). Export und Import als JSON gibt es in den Einstellungen.
 

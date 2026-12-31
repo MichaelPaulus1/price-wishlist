@@ -2,7 +2,6 @@
 "use strict";
 
 const $ = (s) => document.querySelector(s);
-const DEFAULTS = { intervalHours: 6, notify: true, tabFallback: "manual" };
 const ALL = { origins: ["<all_urls>"] };
 
 async function renderPermission() {
@@ -13,10 +12,11 @@ async function renderPermission() {
 
 async function loadSettings() {
   const { settings } = await browser.storage.local.get({ settings: {} });
-  const s = { ...DEFAULTS, ...settings };
+  const s = { ...PWShared.DEFAULT_SETTINGS, ...settings };
   $("#interval").value = String(s.intervalHours);
   $("#tabFallback").value = s.tabFallback;
   $("#notify").checked = s.notify;
+  $("#minDropPct").value = String(s.minDropPct);
 }
 
 async function saveSettings() {
@@ -24,6 +24,7 @@ async function saveSettings() {
     intervalHours: Number($("#interval").value),
     tabFallback: $("#tabFallback").value,
     notify: $("#notify").checked,
+    minDropPct: Number($("#minDropPct").value),
   };
   await browser.storage.local.set({ settings });
   await browser.runtime.sendMessage({ type: "settings-changed" });
@@ -98,7 +99,7 @@ $("#perm-request").addEventListener("click", async () => {
   await browser.permissions.request(ALL);
   renderPermission();
 });
-for (const id of ["interval", "tabFallback", "notify"]) $(`#${id}`).addEventListener("change", saveSettings);
+for (const id of ["interval", "tabFallback", "notify", "minDropPct"]) $(`#${id}`).addEventListener("change", saveSettings);
 $("#export").addEventListener("click", exportData);
 $("#import").addEventListener("click", () => $("#import-file").click());
 $("#import-file").addEventListener("change", (e) => e.target.files[0] && importData(e.target.files[0]));

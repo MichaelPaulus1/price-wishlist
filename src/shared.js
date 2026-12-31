@@ -51,6 +51,49 @@
   const isReduced = (it) => it.currentPrice != null && it.addedPrice != null && it.currentPrice < it.addedPrice - EPS;
   const isRaised = (it) => it.currentPrice != null && it.addedPrice != null && it.currentPrice > it.addedPrice + EPS;
 
+  // tabFallback: never | manual | always. minDropPct: 0 = alert on any drop.
+  const DEFAULT_SETTINGS = { intervalHours: 6, notify: true, minDropPct: 10, tabFallback: "manual" };
+
+  const targetReached = (it) => it.targetPrice != null && it.currentPrice != null && it.currentPrice <= it.targetPrice + EPS;
+
+  /** Is `price` at least `pct` percent below `ref`? With pct 0 any real drop counts. */
+  const droppedBy = (ref, price, pct) => (pct > 0 ? price <= ref * (1 - pct / 100) + EPS : price < ref - EPS);
+
+  /** Worth the badge: far enough below the price when added, or at the target price. */
+  const isDeal = (it, pct) =>
+    targetReached(it) || (it.currentPrice != null && it.addedPrice != null && droppedBy(it.addedPrice, it.currentPrice, pct));
+
+  // An offer only counts as over once the price has clearly recovered. Otherwise a price
+  // wobbling around the limit would raise the same alert again and again.
+  const TARGET_REARM = 1.02;
+
+  /**
+   * Decide whether the current price deserves an alert: "target", "drop" or null.
+   * Compares with the price when added, or with the last alerted price if there was one
+   * (not with the previous check, so a slow slide adds up and a rise-and-return is quiet).
+   * Updates the item's alert state: `alertPrice` (last alerted price), `targetHit`.
+   */
+  function evaluateAlert(it, pct) {
+    const price = it.currentPrice;
+    if (price == null || it.addedPrice == null) return null;
+
+    if (it.alertPrice != null && !droppedBy(it.addedPrice, price, pct / 2)) it.alertPrice = null;
+    if (it.targetHit && (it.targetPrice == null || price > it.targetPrice * TARGET_REARM)) it.targetHit = false;
+
+    const target = targetReached(it) && !it.targetHit;
+    const drop = droppedBy(it.alertPrice ?? it.addedPrice, price, pct);
+    if (target) it.targetHit = true;
+    if (target || drop) it.alertPrice = price;
+    return target ? "target" : drop ? "drop" : null;
+  }
+
+  /** Rebuild the alert state after a manual correction; the user has just seen the price. */
+  function resetAlert(it, pct) {
+    it.alertPrice = null;
+    it.targetHit = false;
+    evaluateAlert(it, pct);
+  }
+
   function relTime(ts, now = Date.now()) {
     if (!ts) return "nie";
     const s = Math.round((now - ts) / 1000);
@@ -66,7 +109,8 @@
     return new Date(ts).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
   }
 
-  const api = { normalizeUrl, hostOf, formatPrice, pctChange, isReduced, isRaised, relTime, formatDate, EPS };
+  const api = { normalizeUrl, hostOf, formatPrice, pctChange, isReduced, isRaised, relTime, formatDate, EPS,
+    DEFAULT_SETTINGS, targetReached, isDeal, evaluateAlert, resetAlert };
   root.PWShared = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -1,20 +1,19 @@
 /*
  * Background event page: owns all writes to the wishlist, runs the periodic
- * price check, shows notifications and the badge (number of reduced items).
+ * price check, shows notifications and the badge (number of deals, see isDeal).
  */
-/* global PW_extract, PWShared */
+/* global PW_extract, PW_parsePrice, PWShared */
 "use strict";
 
 const ALARM = "price-check";
 const HISTORY_CAP = 200;
-const DEFAULT_SETTINGS = { intervalHours: 6, notify: true, tabFallback: "manual" }; // tabFallback: never | manual | always
 const FETCH_TIMEOUT_MS = 20000;
 const TAB_TIMEOUT_MS = 30000;
 const TAB_SETTLE_MS = 2500;
 const SAME_HOST_GAP_MS = 2000;
 const ICON = browser.runtime.getURL("icons/icon.svg");
 
-const { normalizeUrl, hostOf, formatPrice, isReduced, EPS } = PWShared;
+const { normalizeUrl, hostOf, formatPrice, pctChange, EPS, DEFAULT_SETTINGS, isDeal, evaluateAlert, resetAlert } = PWShared;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- storage ----------
@@ -91,8 +90,9 @@ async function getSelectors() {
   return selectors;
 }
 
-function updateBadge(items) {
-  const n = items.filter(isReduced).length;
+async function updateBadge(items) {
+  const { minDropPct } = await getSettings();
+  const n = items.filter((it) => isDeal(it, minDropPct)).length;
   browser.action.setBadgeText({ text: n ? String(n) : "" });
   browser.action.setBadgeBackgroundColor({ color: "#1a7f37" });
   browser.action.setBadgeTextColor?.({ color: "#ffffff" });
@@ -222,7 +222,7 @@ async function fetchPrice(url, sels, allowTab) {
   return { data: null, error };
 }
 
-/** Write a freshly read price into an item; returns the previous price. */
+/** Write a freshly read price into an item. */
 function applyPrice(it, data, now) {
   const prev = it.currentPrice;
   it.currentPrice = data.price;
@@ -237,7 +237,6 @@ function applyPrice(it, data, now) {
     if (it.history.length > HISTORY_CAP) it.history.splice(0, it.history.length - HISTORY_CAP);
   }
   it.lowestPrice = Math.min(it.lowestPrice ?? data.price, data.price);
-  return prev;
 }
 
 // A background check that suddenly reads a fraction or a multiple of the last price
@@ -269,6 +268,7 @@ async function addTabInner(tab, { fromPicker = false, folderId = null, pickedSel
   const data = await extractInTab(tab.id, { item: pickedSelector || known?.selector, host: selectors[hostOf(tab.url)] });
   if (!data || data.price == null) return { ok: false, reason: "no-price" };
   const now = Date.now();
+  const { minDropPct } = await getSettings();
 
   return mutate(({ items, folders }) => {
     const existing = items.find((it) => it.url === url);
@@ -282,6 +282,7 @@ async function addTabInner(tab, { fromPicker = false, folderId = null, pickedSel
       }
       if (pickedSelector) existing.selector = pickedSelector;
       applyPrice(existing, data, now);
+      resetAlert(existing, minDropPct);
       return { ok: true, updated: true, item: existing };
     }
     const item = {
@@ -328,7 +329,7 @@ async function runCheck({ manual, ids }) {
   const allowTab = settings.tabFallback === "always" || (manual && settings.tabFallback === "manual");
   const selectors = await getSelectors();
   const lastHit = new Map();
-  const drops = [];
+  const alerts = [];
   const thumbsTodo = [];
   const total = todo.length;
   await setProgress({ running: true, done: 0, total });
@@ -350,8 +351,9 @@ async function runCheck({ manual, ids }) {
           it.lastError = null;
           it.suspect = { p: data.price, t: now, source: data.source };
         } else if (data) {
-          const prev = applyPrice(it, data, now);
-          if (prev != null && data.price < prev - EPS) drops.push({ item: { ...it }, prev });
+          applyPrice(it, data, now);
+          const reason = evaluateAlert(it, settings.minDropPct);
+          if (reason) alerts.push({ item: { ...it }, reason });
           thumbsTodo.push({ ...it });
         } else {
           it.lastChecked = now;
@@ -363,23 +365,29 @@ async function runCheck({ manual, ids }) {
   } finally {
     await setProgress({ running: false, done: total, total, finishedAt: Date.now() });
   }
-  if (settings.notify) notifyDrops(drops);
+  if (settings.notify) notifyAlerts(alerts);
   for (const it of thumbsTodo) await ensureThumb(it); // backfills items saved before thumbnails existed
-  return { ok: true, checked: total, drops: drops.length };
+  return { ok: true, checked: total, alerts: alerts.length };
 }
 
-function notifyDrops(drops) {
-  if (!drops.length) return;
-  const line = ({ item, prev }) =>
-    `${item.title.slice(0, 60)}: ${formatPrice(prev, item.currency)} → ${formatPrice(item.currentPrice, item.currency)}`;
-  if (drops.length === 1) {
-    browser.notifications.create(`item:${drops[0].item.id}`, {
-      type: "basic", iconUrl: ICON, title: "Preis gesunken", message: line(drops[0]),
+function notifyAlerts(alerts) {
+  if (!alerts.length) return;
+  const line = ({ item, reason }) => {
+    const price = formatPrice(item.currentPrice, item.currency);
+    return `${item.title.slice(0, 60)}: ` + (reason === "target"
+      ? `${price} (Wunschpreis ${formatPrice(item.targetPrice, item.currency)})`
+      : `${formatPrice(item.addedPrice, item.currency)} → ${price} (−${Math.abs(pctChange(item.addedPrice, item.currentPrice)).toFixed(0)} %)`);
+  };
+  if (alerts.length === 1) {
+    browser.notifications.create(`item:${alerts[0].item.id}`, {
+      type: "basic", iconUrl: ICON,
+      title: alerts[0].reason === "target" ? "Wunschpreis erreicht" : "Preis gesunken",
+      message: line(alerts[0]),
     });
   } else {
     browser.notifications.create("drops", {
-      type: "basic", iconUrl: ICON, title: `${drops.length} Preise gesunken`,
-      message: drops.slice(0, 4).map(line).join("\n") + (drops.length > 4 ? "\n…" : ""),
+      type: "basic", iconUrl: ICON, title: `${alerts.length} Preise gesunken`,
+      message: alerts.slice(0, 4).map(line).join("\n") + (alerts.length > 4 ? "\n…" : ""),
     });
   }
 }
@@ -416,11 +424,13 @@ const handlers = {
   },
 
   /** The user confirms a reading the plausibility check held back. */
-  "accept-suspect"({ id }) {
+  async "accept-suspect"({ id }) {
+    const { minDropPct } = await getSettings();
     return mutateItems((items) => {
       const it = items.find((x) => x.id === id);
       if (!it?.suspect) return { ok: false };
       applyPrice(it, { price: it.suspect.p }, it.suspect.t);
+      resetAlert(it, minDropPct);
       return { ok: true };
     });
   },
@@ -434,7 +444,8 @@ const handlers = {
   },
 
   /** Remove a wrong reading from the price history (current/lowest price follow). */
-  "delete-price-point"({ id, t }) {
+  async "delete-price-point"({ id, t }) {
+    const { minDropPct } = await getSettings();
     return mutateItems((items) => {
       const it = items.find((x) => x.id === id);
       if (!it || it.history.length <= 1) return { ok: false };
@@ -442,6 +453,21 @@ const handlers = {
       if (i < 0) return { ok: false };
       it.history.splice(i, 1);
       recomputeFromHistory(it);
+      resetAlert(it, minDropPct); // the last alert may have been about the deleted price
+      return { ok: true };
+    });
+  },
+
+  /** `text` as typed by the user ("600", "1.299,90 €"); empty removes the target price. */
+  "set-target"({ id, text }) {
+    const raw = String(text ?? "").trim();
+    const price = raw ? PW_parsePrice(raw) : null;
+    if (raw && price == null) return { ok: false, message: "Kein gültiger Preis." };
+    return mutateItems((items) => {
+      const it = items.find((x) => x.id === id);
+      if (!it) return { ok: false };
+      it.targetPrice = price;
+      it.targetHit = PWShared.targetReached(it); // already there: the popup shows it, no alert needed
       return { ok: true };
     });
   },
@@ -504,6 +530,7 @@ const handlers = {
 
   async "settings-changed"() {
     await ensureAlarm(true);
+    await updateBadge(await loadItems());
     return { ok: true };
   },
 

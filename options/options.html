@@ -43,6 +43,18 @@
       </label>
       <p class="hint muted">Steht der Preis nicht im HTML, öffnet das Addon die Seite kurz in einem inaktiven Tab und schließt ihn danach wieder.</p>
       <label class="row"><input type="checkbox" id="notify"> Benachrichtigen, wenn ein Preis sinkt</label>
+      <label class="row">Alarm ab einem Preisnachlass von
+        <select id="minDropPct">
+          <option value="0">jede Senkung</option>
+          <option value="3">3 %</option>
+          <option value="5">5 %</option>
+          <option value="10">10 %</option>
+          <option value="15">15 %</option>
+          <option value="20">20 %</option>
+        </select>
+      </label>
+      <p class="hint muted">Verglichen wird mit dem Preis beim Merken, nach einem Alarm mit dem zuletzt gemeldeten Preis. Die Zahl am Icon richtet sich
+        ebenfalls danach. Ein Wunschpreis (im Popup pro Artikel) meldet sich unabhängig von dieser Schwelle.</p>
     </section>
 
     <section>
